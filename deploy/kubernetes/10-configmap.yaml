@@ -1,0 +1,27 @@
+# Configuración de la API que no es secreta (equivale al bloque "environment" de
+# docker-compose.yaml). La contraseña (PGPASSWORD) va en el Secret inventario-db, que no se
+# versiona: lo crea infra/floci/desplegar-app.sh (ver secret.example.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inventario-config
+  namespace: inventario
+  labels:
+    app.kubernetes.io/part-of: voltrix-inventario
+data:
+  # Conexión a PostgreSQL (variables estándar de libpq). "postgres" es el Service de 20-postgres.yaml.
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: inventario
+  PGUSER: inventario
+  PGSSLMODE: disable
+  PGCONNECT_TIMEOUT: "1"
+  # Parámetros del servicio (app/core). Presupuesto de conexiones: max_connections=10 en
+  # PostgreSQL y 2 réplicas × DB_MAX_CONEXIONES=4 = 8. Si se suben las réplicas o este valor,
+  # revisar max_connections en 20-postgres.yaml. WORKERS no puede superar DB_MAX_CONEXIONES.
+  DB_MAX_CONEXIONES: "4"
+  WORKERS: "4"
+  ADMISION_MAX_CONCURRENTES: "32"
+  # debug, info, warn o error
+  LOG_NIVEL: info
+  PUERTO: "8080"

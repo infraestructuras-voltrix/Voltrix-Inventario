@@ -18,7 +18,9 @@ crea la red, el IAM y el clúster.
 infra/floci/crear.sh                # Floci + IaC + kubeconfig, y muestra los nodos (≈ 1–2 min)
 source infra/floci/entorno.sh       # deja AWS CLI y kubectl apuntando a Floci en esta terminal
 kubectl get nodes
+infra/floci/desplegar-app.sh        # la API con 2 réplicas y PostgreSQL (ver abajo)
 infra/floci/evidencia.sh > infra/floci/EVIDENCIA.md   # evidencia para la entrega
+infra/floci/quitar-app.sh           # borra solo el namespace inventario (la API y sus datos)
 infra/floci/destruir.sh             # borra el clúster, el IAM y la red
 infra/floci/destruir.sh --todo      # además apaga Floci y borra sus datos
 ```
@@ -51,3 +53,56 @@ infra/floci/destruir.sh --todo      # además apaga Floci y borra sus datos
   no tocar `~/.kube/config`.
 - **Almacenamiento.** Se conserva el provisionador `local-path` de k3s para el PVC de PostgreSQL de
   los manifiestos (T-INV-07).
+
+## Desplegar la API con 2 réplicas (T-INV-07)
+
+Los manifiestos están en [`deploy/kubernetes/`](../../deploy/kubernetes) y traducen
+`docker-compose.yaml` (el despliegue de la EC2) a Kubernetes, en el namespace `inventario`:
+
+| Archivo | Qué crea | Equivale en el compose a |
+|---|---|---|
+| `00-namespace.yaml` | Namespace `inventario` | La red `inventario` |
+| `10-configmap.yaml` | ConfigMap `inventario-config`: `PG*` no secretos, `DB_MAX_CONEXIONES`, `WORKERS`, `ADMISION_MAX_CONCURRENTES`, `LOG_NIVEL`, `PUERTO` | `environment` de `api` |
+| `secret.example.yaml` | Ejemplo sin valores del Secret `inventario-db` (`PGPASSWORD`). **No se aplica**: lo crea el script | `POSTGRES_PASSWORD` del `.env` |
+| `20-postgres.yaml` | StatefulSet `postgres` (1 réplica, `postgres:16-alpine`, `shared_buffers=32MB`, `max_connections=10`, 256 Mi), PVC de 1 Gi (`local-path`) y Service headless `postgres` | Servicio `db` y volumen `pgdata` |
+| `30-api.yaml` | Deployment `inventario` (**2 réplicas**, 128 Mi, usuario 65532) y Service ClusterIP `inventario:8080` | Servicio `api` |
+
+```bash
+infra/floci/desplegar-app.sh        # crea el Secret si falta, aplica los manifiestos y espera los rollouts
+IMAGEN_API=ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:<commit> infra/floci/desplegar-app.sh
+
+source infra/floci/entorno.sh
+kubectl get pods,svc,pvc -n inventario
+kubectl port-forward -n inventario svc/inventario 18095:8080    # en otra terminal
+curl http://localhost:18095/health
+curl "http://localhost:18095/activos?limit=1"
+python -m scripts.demo.criterios --hu 02 --url http://localhost:18095 --sin-parar-bd
+```
+
+`desplegar-app.sh` es idempotente: aplica los manifiestos con *server-side apply* y, si no hay
+cambios, no reinicia nada. La imagen es la pública de GHCR fijada por el SHA de `main`; con
+`IMAGEN_API` se despliega otra sin editar `30-api.yaml`.
+
+Decisiones:
+
+- **El Secret no se versiona.** La primera vez el script crea `inventario-db` con una contraseña
+  aleatoria y después la conserva, porque PostgreSQL guarda la contraseña con la que se
+  inicializó el volumen. Por eso el script aplica solo los manifiestos numerados (`NN-*.yaml`)
+  y no `secret.example.yaml`.
+- **Espera a PostgreSQL.** La API termina con error si la base aún no acepta conexiones al
+  arrancar. Cada pod tiene un `initContainer` (`esperar-postgres`) que repite `pg_isready` hasta
+  que la base responde, así los pods no entran en `CrashLoopBackOff`. Las 2 réplicas pueden
+  arrancar a la vez: las migraciones usan `pg_advisory_xact_lock` y solo una las aplica.
+- **Presupuesto de conexiones.** PostgreSQL admite 10 conexiones y cada réplica abre hasta
+  `DB_MAX_CONEXIONES=4`: 2 × 4 = 8. Por eso la actualización del Deployment usa `maxSurge: 0`
+  (nunca 3 pods a la vez) y `maxUnavailable: 1` (siempre atiende una réplica).
+- **Sondas.** `readinessProbe` sobre `/health`: si PostgreSQL cae, `/health` da 503 y el Service
+  deja de enviar tráfico a esa réplica hasta que la base vuelve, sin reiniciarla. La
+  `livenessProbe` también usa `/health`, pero con 2 minutos de margen para que una caída breve de
+  la base no reinicie las réplicas.
+- **Persistencia.** El pod `postgres-0` siempre vuelve a montar el PVC `data-postgres-0`: si se
+  borra, el catálogo sigue ahí. `quitar-app.sh` sí borra el PVC (y con él los datos).
+- **Un port-forward se pega a un pod.** `kubectl port-forward svc/inventario` elige una sola
+  réplica y se corta si ese pod se reemplaza (hay que volver a abrirlo). El reparto entre las 2
+  réplicas se ve desde dentro del clúster, como hace `evidencia.sh` con un pod temporal de
+  `curlimages/curl`.

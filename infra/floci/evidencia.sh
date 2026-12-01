@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Imprime en Markdown la evidencia del clúster para la entrega:
 #   infra/floci/evidencia.sh > infra/floci/EVIDENCIA.md
+# Si la API está desplegada (infra/floci/desplegar-app.sh), agrega sus pods, el Service con sus
+# endpoints, el PVC de PostgreSQL, una consulta por port-forward y el reparto entre réplicas.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,3 +28,63 @@ seccion "Usuario de despliegue: política en línea" aws iam get-user-policy --u
   --policy-name eks-describe-inventario --query 'PolicyDocument' --output json
 seccion "kubectl get nodes (contexto $(kubectl config current-context))" kubectl get nodes -o wide
 seccion "kubectl get pods -A" kubectl get pods -A
+
+# --- API de Inventario (T-INV-07) -----------------------------------------------------------
+NAMESPACE=inventario
+SELECTOR_API=app.kubernetes.io/name=inventario,app.kubernetes.io/component=api
+kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || exit 0
+
+servicio_y_endpoints() {
+  kubectl get svc -n "$NAMESPACE" -o wide
+  echo
+  kubectl get endpointslices -n "$NAMESPACE" -l kubernetes.io/service-name=inventario -o wide
+}
+
+# Consulta la API por un port-forward al Service; kubectl elige un puerto local libre.
+consultar_api() {
+  local registro pf puerto=""
+  registro="$(mktemp)"
+  kubectl port-forward -n "$NAMESPACE" svc/inventario :8080 >"$registro" 2>&1 &
+  pf=$!
+  for _ in $(seq 1 20); do
+    puerto="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$registro")"
+    [[ -n "$puerto" ]] && break
+    sleep 0.5
+  done
+  if [[ -n "$puerto" ]]; then
+    echo "\$ kubectl port-forward -n $NAMESPACE svc/inventario $puerto:8080"
+    for ruta in /health '/activos?limit=1'; do
+      echo "\$ curl http://localhost:$puerto$ruta"
+      curl -sS -m 5 -w '\nHTTP %{http_code}\n' "http://localhost:$puerto$ruta" || true
+    done
+  else
+    echo "No se pudo abrir el port-forward:"
+    cat "$registro"
+  fi
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  rm -f "$registro"
+}
+
+# 20 peticiones desde un pod temporal dentro del clúster (un port-forward se pega a un solo
+# pod) y cuántas registró cada réplica en su log JSON.
+reparto_entre_replicas() {
+  local equipo="evidencia-$(date +%s)"
+  echo "\$ kubectl run (curlimages/curl) → 20 × GET http://inventario.$NAMESPACE.svc:8080/activos?limit=1"
+  kubectl run "reparto-$(date +%s)" -n "$NAMESPACE" --rm -i -q --restart=Never \
+    --image=curlimages/curl:8.11.1 --command -- sh -c \
+    "for i in \$(seq 1 20); do curl -s -o /dev/null -w '%{http_code} ' -H 'X-Equipo-Consumidor: $equipo' 'http://inventario.$NAMESPACE.svc:8080/activos?limit=1'; done; echo" || true
+  echo
+  echo "\$ kubectl logs -l $SELECTOR_API --prefix | grep '\"msg\":\"petición\"' | grep $equipo  (peticiones por réplica)"
+  sleep 1
+  { kubectl logs -n "$NAMESPACE" -l "$SELECTOR_API" -c api --prefix --tail=-1 |
+    grep '"msg":"petición"' | grep "$equipo" || true; } |
+    awk '{print $1}' | sort | uniq -c
+}
+
+seccion "Inventario: pods (2 réplicas de la API y PostgreSQL)" kubectl get pods -n "$NAMESPACE" -o wide
+seccion "Inventario: Deployment y StatefulSet" kubectl get deployments,statefulsets -n "$NAMESPACE" -o wide
+seccion "Inventario: Services y endpoints de la API" servicio_y_endpoints
+seccion "Inventario: PVC de PostgreSQL (local-path)" kubectl get pvc -n "$NAMESPACE" -o wide
+seccion "Inventario: consulta por port-forward" consultar_api
+seccion "Inventario: reparto de peticiones entre las réplicas" reparto_entre_replicas
