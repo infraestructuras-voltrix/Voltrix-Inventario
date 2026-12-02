@@ -80,6 +80,7 @@ spec:
               memory: 256Mi
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           # Igual que el healthcheck del compose.
@@ -96,9 +97,20 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6
+          # Raíz de solo lectura: PostgreSQL solo escribe en el volumen de datos, en el socket
+          # (/var/run/postgresql) y en /tmp, que van en volúmenes temporales.
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: socket
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data

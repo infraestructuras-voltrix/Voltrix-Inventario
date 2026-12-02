@@ -71,12 +71,13 @@ Los manifiestos están en [`deploy/kubernetes/`](../../deploy/kubernetes) y trad
 infra/floci/desplegar-app.sh        # crea el Secret si falta, aplica los manifiestos y espera los rollouts
 IMAGEN_API=ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:<commit> infra/floci/desplegar-app.sh
 
-source infra/floci/entorno.sh
-kubectl get pods,svc,pvc -n inventario
-kubectl port-forward -n inventario svc/inventario 18095:8080    # en otra terminal
-curl http://localhost:18095/health
-curl "http://localhost:18095/activos?limit=1"
-python -m scripts.demo.criterios --hu 02 --url http://localhost:18095 --sin-parar-bd
+infra/floci/abrir-api.sh             # kubectl proxy en :18096; imprime la URL de la API
+
+# en otra terminal
+export DEMO_URL=http://localhost:18096/api/v1/namespaces/inventario/services/inventario:8080/proxy
+curl $DEMO_URL/health
+curl "$DEMO_URL/activos?limit=1"
+python -m scripts.demo.criterios --hu 02 --sin-parar-bd
 ```
 
 `desplegar-app.sh` es idempotente: aplica los manifiestos con *server-side apply* y, si no hay
@@ -102,7 +103,9 @@ Decisiones:
   la base no reinicie las réplicas.
 - **Persistencia.** El pod `postgres-0` siempre vuelve a montar el PVC `data-postgres-0`: si se
   borra, el catálogo sigue ahí. `quitar-app.sh` sí borra el PVC (y con él los datos).
-- **Un port-forward se pega a un pod.** `kubectl port-forward svc/inventario` elige una sola
-  réplica y se corta si ese pod se reemplaza (hay que volver a abrirlo). El reparto entre las 2
-  réplicas se ve desde dentro del clúster, como hace `evidencia.sh` con un pod temporal de
-  `curlimages/curl`.
+- **`kubectl proxy` en vez de `port-forward`.** `kubectl port-forward svc/inventario` elige una
+  sola réplica y se corta si ese pod se reemplaza. `abrir-api.sh` usa `kubectl proxy`: cada
+  petición pasa por el API server al Service, que elige una réplica lista. Probado borrando un
+  pod en medio de 100 peticiones (una cada 0,2 s): las 100 respondieron 200, y las demos HU-01 y
+  HU-02 pasan igual por esa URL. El reparto entre réplicas también se ve desde dentro del
+  clúster, como hace `evidencia.sh` con un pod temporal de `curlimages/curl`.

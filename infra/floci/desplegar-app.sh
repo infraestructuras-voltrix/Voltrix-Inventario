@@ -65,7 +65,4 @@ echo "==> Estado del despliegue"
 kubectl get pods,svc,pvc -n "$NAMESPACE" -o wide
 
 echo
-echo "Listo. Para probar la API desde esta máquina (otra terminal):"
-echo "  source infra/floci/entorno.sh"
-echo "  kubectl port-forward -n $NAMESPACE svc/inventario 18095:8080"
-echo "  curl http://localhost:18095/health"
+echo "Listo. Para usar la API desde esta máquina: infra/floci/abrir-api.sh"
