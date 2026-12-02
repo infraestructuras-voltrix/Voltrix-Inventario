@@ -26,8 +26,10 @@ func Efectivos(configurados, cambios int) int {
 //
 // TODO(T-INV-04): con workers > 1, repartir los cambios en paralelo como dice doc.go
 // (hash(id) mod workers; cada worker con su canal, en orden de llegada; resultados[i] en su
-// posición; cancelar el contexto al primer error). La prueba TestEquivalencia de
-// workers_test.go debe seguir pasando, también con `go test -race`.
+// posición; cancelar el contexto al primer error). Con workers == 1 se sigue llamando a
+// procesarSecuencial: es la línea base del benchmark y debe ser un bucle secuencial de verdad,
+// sin goroutines ni canales. La prueba TestEquivalencia de workers_test.go debe seguir
+// pasando, también con `go test -race`.
 func Procesar(ctx context.Context, cambios []domain.Cambio, workers int, aplicar Aplicar) ([]domain.ResultadoCambio, error) {
 	_ = Efectivos(workers, len(cambios)) // el reparto en paralelo lo usará (T-INV-04)
 	return procesarSecuencial(ctx, cambios, aplicar)

@@ -23,8 +23,18 @@ completa una pieza **sin tocar las de los demás**, así se puede trabajar en pa
 | **T-INV-03** AplicarCambio | `infrastructure/lotes.go` → `AplicarCambio` | Transacción corta con `SELECT … FOR UPDATE`, `domain.Decidir`, `UPDATE` solo si es `actualizado` | Prueba de integración: los 6 resultados y dos llamadas concurrentes al mismo activo |
 | **HU-INV-05** Actualizaciones de estado | `api/` → manejador `POST /activos/actualizaciones-estado` | Decodificar `{cambios}`, llamar `d.Lotes.ActualizarEstados`, responder `ResultadoLote`; quitar su fila de `ejemplos.go` | Prueba del manejador; demo con el ejemplo `telemetria` del contrato |
 | **T-INV-04** Pool de workers | `business/workers/workers.go` → `Procesar` | Reparto `hash(id) mod N` (ver `doc.go` y el `TODO`) | `go test -race ./app/business/workers` (**`TestEquivalencia` ya escrita**) |
-| **T-INV-05** Benchmark preliminar | `business/workers/` → `workers_bench_test.go` | `BenchmarkProcesar` con 1, 2, 4 y 8 workers usando el doble con demora de `workers_test.go` | `go test -bench . ./app/business/workers`; tabla en el DAS §4 |
+| **T-INV-05** Benchmark preliminar | `business/workers/` → `workers_bench_test.go`; script de medición contra la API local | (1) `BenchmarkProcesar` con 1, 2, 4 y 8 workers usando el doble con demora de `workers_test.go`; (2) lotes de 100 cambios contra el compose local con PostgreSQL real, `WORKERS=1` frente a `WORKERS=4` | `go test -bench . ./app/business/workers`; tabla en el DAS §4 con tiempos medidos y núcleos, RAM y SO del equipo |
 | **HU-INV-06** Consistencia | pruebas | Equivalencia 1 vs N y concurrencia sobre el mismo activo (con T-INV-03 y T-INV-04) | Criterios de la tarjeta |
+
+## Lo que exige el curso para el benchmark (Resumen del proyecto, §6 y §7)
+
+- Comparación **empírica y reproducible** entre la versión secuencial y la paralela: tiempos
+  medidos, no estimados, que el docente pueda repetir con un comando.
+- Se mide en el **entorno local**, no en la EC2, y el informe declara **núcleos, RAM y sistema
+  operativo** del equipo donde se midió.
+- El doble con demora sirve para el avance preliminar; para la entrega final hay que medir
+  también con PostgreSQL real (`WORKERS=1` frente a `WORKERS=N`; subir `DB_MAX_CONEXIONES` y
+  `max_connections` en el compose local si hace falta, sin tocar el de la EC2).
 
 ## Reglas que ya resuelve la base (no repetirlas en el manejador)
 
