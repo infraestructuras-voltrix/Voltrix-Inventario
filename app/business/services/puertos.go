@@ -26,4 +26,18 @@ type RepositorioCatalogo interface {
 	BuscarActivo(ctx context.Context, id string) (domain.Activo, error)
 }
 
+// RepositorioLotes es lo que necesitan las operaciones por lote (HU-INV-04 y HU-INV-05).
+// Lo implementa infrastructure.Lotes.
+type RepositorioLotes interface {
+	// BuscarActivos devuelve los activos que existen entre ids, en cualquier orden, con UNA sola
+	// consulta (WHERE id = ANY($1)). Los que no existen simplemente no vienen.
+	BuscarActivos(ctx context.Context, ids []string) ([]domain.Activo, error)
+
+	// AplicarCambio aplica un cambio en su propia transacción corta: bloquea la fila con
+	// SELECT … FOR UPDATE, decide con domain.Decidir y solo escribe si el resultado es
+	// domain.ResultadoActualizado. Si el activo no existe devuelve domain.ResultadoDesconocido
+	// (no es un error). El resultado lleva el estado vigente después de procesar el cambio.
+	AplicarCambio(ctx context.Context, cambio domain.Cambio) (domain.ResultadoCambio, error)
+}
+
 // Cada historia de usuario nueva agrega aquí el puerto de su repositorio.

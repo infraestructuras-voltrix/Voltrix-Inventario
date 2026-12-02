@@ -1,0 +1,125 @@
+# PostgreSQL 16 de Inventario: equivale al servicio "db" de docker-compose.yaml.
+#   - StatefulSet de 1 réplica: el pod se llama siempre postgres-0 y vuelve a montar su PVC
+#     (data-postgres-0) si se borra o se reinicia, así que el catálogo no se pierde.
+#   - El PVC lo crea el provisionador local-path de k3s (StorageClass por defecto en Floci).
+#   - Service headless "postgres": solo lo usan los pods del namespace; no se publica fuera
+#     del clúster (como en la EC2, donde el 5432 no se abre).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: inventario
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: voltrix-inventario
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: inventario
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: voltrix-inventario
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: voltrix-inventario
+    spec:
+      automountServiceAccountToken: false
+      # Usuario postgres (70) de la imagen alpine: initdb y el servidor corren sin root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          # Los mismos parámetros que docker-compose.yaml: memoria acotada y 10 conexiones
+          # (2 réplicas de la API × DB_MAX_CONEXIONES=4 = 8).
+          args: ["-c", "shared_buffers=32MB", "-c", "max_connections=10"]
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef: { name: inventario-config, key: PGDATABASE }
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef: { name: inventario-config, key: PGUSER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: inventario-db, key: PGPASSWORD }
+            # Subcarpeta dentro del volumen: initdb exige un directorio vacío propio.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Igual que el healthcheck del compose.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "inventario", "-d", "inventario"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "inventario", "-d", "inventario"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          # Raíz de solo lectura: PostgreSQL solo escribe en el volumen de datos, en el socket
+          # (/var/run/postgresql) y en /tmp, que van en volúmenes temporales.
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: socket
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: postgres
+          app.kubernetes.io/part-of: voltrix-inventario
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 1Gi

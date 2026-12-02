@@ -60,6 +60,7 @@ func ejecutar() error {
 	// Capa de lógica de negocio: recibe los repositorios a través de sus puertos.
 	salud := services.NuevaSalud(infrastructure.Salud{DB: db})
 	catalogo := services.NuevoCatalogo(infrastructure.Catalogo{DB: db})
+	lotes := services.NuevoLotes(infrastructure.Lotes{DB: db}, cfg.Workers)
 
 	// Capa de presentación
 	contrato, err := os.ReadFile(rutaContrato)
@@ -69,6 +70,7 @@ func ejecutar() error {
 	manejador, err := api.Nuevo(api.Dependencias{
 		Salud:           salud,
 		Catalogo:        catalogo,
+		Lotes:           lotes,
 		Contrato:        contrato,
 		Version:         version,
 		MaxConcurrentes: cfg.AdmisionMaxConcurrentes,
