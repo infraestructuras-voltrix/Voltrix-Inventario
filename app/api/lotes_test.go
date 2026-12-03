@@ -37,7 +37,13 @@ func (f *lotesFalso) AplicarCambio(_ context.Context, cambio domain.Cambio) (dom
 
 func TestActualizarEstadosHTTP(t *testing.T) {
 	repo := &lotesFalso{}
-	h, err := Nuevo(Dependencias{Contrato: contrato(t), Lotes: services.NuevoLotes(repo, 4)})
+	h, err := Nuevo(Dependencias{
+		Salud:           services.NuevaSalud(baseFalsa{}),
+		Lotes:           services.NuevoLotes(repo, 4),
+		Contrato:        contrato(t),
+		MaxConcurrentes: 4,
+		Log:             logSilencioso,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ type contenido struct {
 // avance): si el cuerpo es exactamente el ejemplo publicado, responden el ejemplo de respuesta
 // con la cabecera X-Inventario-Demo: true. No tocan la base de datos. Cada historia de usuario
 // reemplaza su POST por la operación real y lo quita de esta lista.
-func registrarEjemplos(mux *http.ServeMux, contrato []byte) error {
+func registrarEjemplos(registrar func(string, http.Handler), contrato []byte) error {
 	var spec struct {
 		Paths map[string]struct {
 			Post struct {
@@ -63,7 +63,7 @@ func registrarEjemplos(mux *http.ServeMux, contrato []byte) error {
 		if err := json.Unmarshal(entrada, &datosEsperados); err != nil || !json.Valid(salida) {
 			return fmt.Errorf("faltan ejemplos válidos para POST %s", caso.ruta)
 		}
-		mux.HandleFunc("POST "+caso.ruta, func(w http.ResponseWriter, r *http.Request) {
+		registrar("POST "+caso.ruta, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Inventario-Demo", "true")
 			cuerpo, err := io.ReadAll(http.MaxBytesReader(w, r.Body, TamanoMaximoCuerpo))
 			var datos any
@@ -75,7 +75,7 @@ func registrarEjemplos(mux *http.ServeMux, contrato []byte) error {
 				w.Header().Set("Location", caso.location)
 			}
 			EscribirJSON(w, caso.status, salida)
-		})
+		}))
 	}
 	return nil
 }

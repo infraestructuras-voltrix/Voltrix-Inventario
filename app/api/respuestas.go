@@ -38,6 +38,7 @@ var respuestasPorCategoria = []struct {
 	{domain.ErrSolicitudInvalida, http.StatusBadRequest, "SOLICITUD_INVALIDA", "La solicitud no es válida."},
 	{domain.ErrNoEncontrado, http.StatusNotFound, "NO_ENCONTRADO", "El recurso no existe."},
 	{domain.ErrDuplicado, http.StatusConflict, "DUPLICADO", "El recurso ya existe."},
+	{domain.ErrPlantaDesconocida, http.StatusUnprocessableEntity, "PLANTA_DESCONOCIDA", "La planta indicada no existe."},
 	{domain.ErrNoDisponible, http.StatusServiceUnavailable, "NO_DISPONIBLE", "No hay conexión con la base de datos."},
 }
 
@@ -64,11 +65,11 @@ func ResponderError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 
 	var errDominio *domain.Error
-	if errors.As(err, &errDominio) {
+	if status < http.StatusInternalServerError && errors.As(err, &errDominio) {
 		if errDominio.Codigo != "" {
 			cuerpo.Codigo = errDominio.Codigo
 		}
-		if errDominio.Mensaje != "" && status != http.StatusInternalServerError {
+		if errDominio.Mensaje != "" {
 			cuerpo.Mensaje = errDominio.Mensaje
 		}
 		for _, d := range errDominio.Detalles {
@@ -95,8 +96,7 @@ func LeerJSON(w http.ResponseWriter, r *http.Request, destino any) error {
 		if errors.As(err, &demasiadoGrande) {
 			return domain.Invalido("El cuerpo supera el tamaño máximo permitido.")
 		}
-		return domain.Invalido("El cuerpo no es un JSON válido para esta operación.",
-			domain.Detalle{Campo: "cuerpo", Problema: err.Error()})
+		return domain.Invalido("El cuerpo no es un JSON válido para esta operación.")
 	}
 	if err := decodificador.Decode(new(json.RawMessage)); err != io.EOF {
 		return domain.Invalido("El cuerpo debe contener un único objeto JSON.")

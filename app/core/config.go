@@ -25,7 +25,7 @@ type Config struct {
 	// No puede superar DBMaxConexiones: un worker sin conexión solo espera.
 	Workers int
 	// Peticiones de negocio atendidas a la vez; las demás reciben 429
-	// (ADMISION_MAX_CONCURRENTES).
+	// (INVENTARIO_MAX_CONCURRENCIA).
 	AdmisionMaxConcurrentes int
 	// Nivel de los logs: debug, info, warn o error (LOG_NIVEL).
 	NivelLog slog.Level
@@ -38,7 +38,11 @@ func CargarConfig(getenv func(string) string) (Config, error) {
 	c.Puerto = entero(getenv, "PUERTO", 8080, &errs)
 	c.DBMaxConexiones = entero(getenv, "DB_MAX_CONEXIONES", 4, &errs)
 	c.Workers = entero(getenv, "WORKERS", 4, &errs)
-	c.AdmisionMaxConcurrentes = entero(getenv, "ADMISION_MAX_CONCURRENTES", 32, &errs)
+	variableAdmision := "INVENTARIO_MAX_CONCURRENCIA"
+	if strings.TrimSpace(getenv(variableAdmision)) == "" {
+		variableAdmision = "ADMISION_MAX_CONCURRENTES"
+	}
+	c.AdmisionMaxConcurrentes = entero(getenv, variableAdmision, 32, &errs)
 
 	if nivel := strings.TrimSpace(getenv("LOG_NIVEL")); nivel != "" {
 		if err := c.NivelLog.UnmarshalText([]byte(nivel)); err != nil {

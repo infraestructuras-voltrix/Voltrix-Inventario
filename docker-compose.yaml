@@ -43,7 +43,7 @@ services:
       # Parámetros del servicio (app/core); valores por defecto pensados para 1 GiB de RAM.
       DB_MAX_CONEXIONES: ${DB_MAX_CONEXIONES:-4}
       WORKERS: ${WORKERS:-4}
-      ADMISION_MAX_CONCURRENTES: ${ADMISION_MAX_CONCURRENTES:-32}
+      INVENTARIO_MAX_CONCURRENCIA: ${INVENTARIO_MAX_CONCURRENCIA:-${ADMISION_MAX_CONCURRENTES:-32}}
       LOG_NIVEL: ${LOG_NIVEL:-info}
     mem_limit: 128m
     restart: unless-stopped

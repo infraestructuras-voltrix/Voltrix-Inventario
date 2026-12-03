@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"voltrix/inventario/app/business/domain"
@@ -65,6 +66,9 @@ func (l *Lotes) ActualizarEstados(ctx context.Context, cambios []domain.Cambio) 
 	n := workers.Efectivos(l.workers, len(cambios))
 	inicio := time.Now()
 	resultados, usados, err := workers.Procesar(ctx, cambios, n, l.repositorio.AplicarCambio)
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, domain.ErrNoDisponible) {
+		err = domain.NoDisponible(err)
+	}
 	if err != nil {
 		return domain.ResultadoLote{}, err
 	}
