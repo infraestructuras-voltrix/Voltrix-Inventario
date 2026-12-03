@@ -16,12 +16,15 @@ Códigos de salida: 0 todo ✓, 1 alguna comprobación ✗, 2 no se pudo ejecuta
 """
 
 import argparse
+import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -1058,6 +1061,28 @@ def main(
         salida.linea(f"✗ --solo espera números separados por comas (recibió {args.solo!r}).")
         return SIN_EJECUTAR
     solo = {int(x) for x in args.solo.split(",") if x.strip().isdigit()}
+    with ExitStack() as pila:
+        # --floci sin --url ni DEMO_URL: la API es la de Floci, por kubectl proxy hacia el Service
+        # (como infra/floci/abrir-api.sh), abierto solo mientras dura la demo.
+        if args.floci and http is None and not (args.url or os.environ.get("DEMO_URL")):
+            try:
+                config = dataclasses.replace(config, url=pila.enter_context(infra.Kubectl().proxy()))
+            except (OSError, RuntimeError) as error:
+                salida.linea(f"✗ No se pudo abrir kubectl proxy hacia Floci: {error}")
+                salida.linea("  ¿Floci arriba y `source infra/floci/entorno.sh` en esta terminal?")
+                return SIN_EJECUTAR
+        return _ejecutar(args, config, salida, hu, solo, http, entorno)
+
+
+def _ejecutar(
+    args: argparse.Namespace,
+    config: Configuracion,
+    salida: Salida,
+    hu: str,
+    solo: set[int],
+    http: httpx.Client | None,
+    entorno: Entorno | None,
+) -> int:
     cliente = http or httpx.Client(base_url=config.url, timeout=20)
     api = ClienteApi(cliente)
     contexto = Contexto(

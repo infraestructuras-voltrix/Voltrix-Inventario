@@ -79,7 +79,8 @@ Todas las peticiones de esta historia van con `X-Equipo-Consumidor: equipo-1`. P
 leen datos (`swapon`, `free`, `docker inspect`, `docker stats`, `ss`). En Floci, el criterio 6
 escribe el estado de `PL-001-PS-07` por una réplica, lo lee por la otra y lo deja como estaba, y
 borra un pod de la API para ver que se recrea (`--sin-borrar-pod` para saltarlo). Sin `--ssh` o
-`--floci`, esas comprobaciones salen como omitidas.
+`--floci`, esas comprobaciones salen como omitidas. Con `--floci` y sin `--url` ni `DEMO_URL`,
+la demo abre su propio `kubectl proxy` hacia el Service de Floci y lo usa como URL de la API.
 
 Códigos de salida: `0` si todo sale ✓, `1` si alguna comprobación da ✗ y `2` si no se pudo
 ejecutar (la API no responde o se pidió una historia aún no implementada).

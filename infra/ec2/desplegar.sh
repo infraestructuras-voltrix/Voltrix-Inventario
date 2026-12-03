@@ -93,8 +93,10 @@ salida() {
   aws cloudformation describe-stacks --stack-name "$pila" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
 }
-ip=$(salida PublicIp)
 llave_id=$(salida LlaveId)
+# La IP se lee de la instancia: con IpElasticaExistente la pila solo conoce su AllocationId.
+ip=$(aws ec2 describe-instances --instance-ids "$(salida InstanceId)" \
+  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 
 # --- 3. Arranque de la instancia --------------------------------------------------------------
 temporal=$(mktemp -d)
