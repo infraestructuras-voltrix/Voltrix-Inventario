@@ -34,6 +34,8 @@ class Entorno(Protocol):
 
     def registros(self) -> str: ...
 
+    def identidad_api(self) -> str: ...
+
     def parar_bd(self) -> bool: ...
 
     def iniciar_bd(self) -> bool: ...
@@ -86,6 +88,7 @@ class DockerLocal:
         return subprocess.run(  # noqa: S603 - comando fijo, sin entrada del usuario
             ["docker", "compose", *self._prefijo, *args],
             cwd=self._raiz, input=entrada, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
             check=False, timeout=espera_s, env=entorno,
         )  # fmt: skip
 
@@ -111,6 +114,19 @@ class DockerLocal:
     def registros(self) -> str:
         r = self._compose("logs", "--no-color", "--tail", "2000", self._servicio)
         return r.stdout + r.stderr
+
+    def identidad_api(self) -> str:
+        contenedor = self._compose("ps", "-q", self._servicio, espera_s=10)
+        id_ = contenedor.stdout.strip()
+        if contenedor.returncode != 0 or not id_:
+            raise RuntimeError("No se pudo identificar el contenedor de la API.")
+        estado = subprocess.run(
+            ["docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", id_],
+            cwd=self._raiz, capture_output=True, text=True, check=False, timeout=10,
+        )
+        if estado.returncode != 0 or not estado.stdout.strip():
+            raise RuntimeError("No se pudo comprobar cuándo arrancó la API.")
+        return estado.stdout.strip()
 
     def parar_bd(self) -> bool:
         return self._compose("stop", self._base).returncode == 0

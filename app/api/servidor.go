@@ -61,17 +61,21 @@ func registrarRutas(mux *http.ServeMux, d Dependencias) error {
 	mux.Handle("GET /health", manejarSalud(d.Salud, d.Version))
 	mux.Handle("GET /openapi.yaml", manejarContrato(d.Contrato))
 
-	// Catálogo con los datos de ejemplo del primer avance
-	mux.Handle("GET /plantas", manejarListarPlantas(d.Catalogo))
-	mux.Handle("GET /plantas/{plantaId}", manejarConsultarPlanta(d.Catalogo))
-	mux.Handle("GET /activos", manejarListarActivos(d.Catalogo))
-	mux.Handle("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
+	registrarNegocio := func(patron string, h http.Handler) {
+		mux.Handle(patron, requerirBaseDatos(h, d.Salud))
+	}
 
-	mux.Handle("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
+	// Catálogo con los datos de ejemplo del primer avance
+	registrarNegocio("GET /plantas", manejarListarPlantas(d.Catalogo))
+	registrarNegocio("GET /plantas/{plantaId}", manejarConsultarPlanta(d.Catalogo))
+	registrarNegocio("GET /activos", manejarListarActivos(d.Catalogo))
+	registrarNegocio("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
+
+	registrarNegocio("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
 
 	// POST del contrato con respuestas de demostración (ejemplos.go). Cada historia de usuario
 	// registra aquí su operación real.
-	if err := registrarEjemplos(mux, d.Contrato); err != nil {
+	if err := registrarEjemplos(registrarNegocio, d.Contrato); err != nil {
 		return err
 	}
 
