@@ -13,9 +13,9 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 
 | # | Criterio | Estado | Evidencia |
 |---|---|---|---|
-| 1 | `/health` y activo semilla desde fuera de AWS | ✓ 02/12/2026 | Demo (abajo) |
-| 2 | Solo el puerto de la API (+ 22 del CD), 5432 cerrado, swap, límites 128/256 MiB | ◐ puertos ✓ desde fuera; swap y límites pendientes de `ec2/evidencia.sh` | Demo (abajo) + `ec2/EVIDENCIA.md` |
-| 3 | El catálogo sobrevive a reinicios, la semilla no se duplica | ◐ total 1270 ✓; volumen anterior al último despliegue pendiente (SSH) | Demo (abajo) + `ec2/EVIDENCIA.md` |
+| 1 | `/health` y activo semilla desde fuera de AWS | ✓ 03/12/2026 | Demo (abajo) + [`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md) |
+| 2 | Solo el puerto de la API (+ 22 del CD), 5432 cerrado, swap, límites 128/256 MiB | ✓ 03/12/2026: `t3.micro` (1 GiB) creada con el IaC, swap de 1 GiB, límites 128/256 MiB, solo 7060 y 22 | Demo (abajo) + [`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md) |
+| 3 | El catálogo sobrevive a reinicios, la semilla no se duplica | ✓ 03/12/2026: total 1270 y volumen anterior al último arranque de la API | Demo (abajo) + [`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md) |
 | 4 | Fila del Directorio actualizada el mismo día | ☐ revisar la hoja | Contrato publicado ✓ (abajo) |
 | 5 | 2/2 réplicas Ready, Service, ConfigMap, Secret | ✓ 01/12/2026 (pods y Service); ConfigMap/Secret pendientes de la nueva sección | `floci/EVIDENCIA.md` |
 | 6 | Escritura por una réplica y lectura por la otra; borrado de un pod | ☐ pendiente de ejecutar con la imagen `3421886` (trae la escritura real de HU-INV-05) | Demo `--floci --solo 5,6` |
@@ -23,6 +23,13 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 
 ## Decisiones
 
+- **La EC2 se pasó al IaC el 03/12/2026.** La primera se había creado a mano en la consola
+  (`m7i-flex.large` de 8 GiB, sin swap), así que no cumplía «1 GiB» ni era reproducible. Se creó
+  la pila `voltrix-inventario` (`t3.micro`) en paralelo, se copió la base con `pg_dump` (con los
+  estados que habían cambiado los consumidores) y la pila adoptó la IP elástica publicada
+  (`IpElasticaExistente`), así que la URL y la IP no cambiaron para nadie. La API estuvo sin
+  responder 38 s + 12 s. La instancia vieja quedó detenida (no terminada) para poder volver
+  atrás. Procedimiento: [README, sección 6](README.md#6-pasar-una-ec2-hecha-a-mano-a-la-pila-sin-cortar-el-servicio).
 - **Puerto de la API en EC2: 7060.** Es el de la URL publicada en el Directorio
   (`http://inventario-voltrix.duckdns.org:7060`). Antes estaba fijado a mano en la instancia y
   la plantilla decía 8080; ahora es el parámetro `ApiPuerto` de
@@ -30,6 +37,31 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 - **Puerto 22 abierto:** lo usa el CD (GitHub Actions) para desplegar y solo entra con la llave
   privada. PostgreSQL no se publica. Pendiente de confirmar con el docente; si exige «solo el
   puerto de la API», el CD pasa a SSM Session Manager en la entrega final.
+
+## EC2 · 03/12/2026 (después de pasarla al IaC)
+
+Demo ejecutada desde un equipo del equipo 1 (fuera de AWS) contra la EC2 en vivo, con
+`X-Equipo-Consumidor: equipo-1` y SSH de solo lectura; la salida completa de la instancia está en
+[`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md):
+
+```text
+$ python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
+    --ssh ubuntu@inventario-voltrix.duckdns.org --ssh-llave <llave> --rapido --sin-color
+  ✓ HU-08 · Criterio 1: /health → estado disponible, baseDatos ok, versión 12ab43f
+  ✓ HU-08 · Criterio 1: GET /activos/PL-001-PS-07 → id PL-001-PS-07, plantaId PL-001
+  ✓ HU-08 · Criterio 2: inventario-voltrix.duckdns.org:7060 (API) acepta conexiones
+  ✓ HU-08 · Criterio 2: inventario-voltrix.duckdns.org:5432 (PostgreSQL) NO acepta conexiones desde fuera
+  ✓ HU-08 · Criterio 2: la swap está activa
+  ✓ HU-08 · Criterio 2: api: límite 128 MiB (≤ 128 MiB) y restart unless-stopped
+  ✓ HU-08 · Criterio 2: db: límite 256 MiB (≤ 256 MiB) y restart unless-stopped
+  ✓ HU-08 · Criterio 2: el host no escucha en el 5432 (PostgreSQL solo en la red del compose)
+  ✓ HU-08 · Criterio 3: total de activos 1270 (se esperaba 1270: la semilla no se duplicó)
+  ✓ HU-08 · Criterio 3: el volumen es anterior al último arranque de la API: los datos sobrevivieron al redespliegue
+  ✓ HU-08 · Criterio 4: GET /openapi.yaml → 200, OpenAPI 3.0.3, «Voltrix Energy · Inventario de Activos» v1.0.0
+  ○ HU-08 · Criterio 4: la fila del Directorio coincide con estas URL (omitido: hoja externa: se revisa a mano)
+  ✓ HU-08 · Criterio 7: existe infra/README.md
+  ✓ HU-08 · Criterio 7: ningún secreto versionado
+```
 
 ## Desde fuera de AWS · 02/12/2026
 
