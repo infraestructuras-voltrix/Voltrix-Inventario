@@ -64,7 +64,7 @@ func (l *Lotes) ActualizarEstados(ctx context.Context, cambios []domain.Cambio) 
 
 	n := workers.Efectivos(l.workers, len(cambios))
 	inicio := time.Now()
-	resultados, err := workers.Procesar(ctx, cambios, n, l.repositorio.AplicarCambio)
+	resultados, usados, err := workers.Procesar(ctx, cambios, n, l.repositorio.AplicarCambio)
 	if err != nil {
 		return domain.ResultadoLote{}, err
 	}
@@ -72,6 +72,6 @@ func (l *Lotes) ActualizarEstados(ctx context.Context, cambios []domain.Cambio) 
 		Resultados: resultados,
 		Resumen:    domain.Resumir(resultados),
 		DuracionMs: time.Since(inicio).Milliseconds(),
-		Workers:    n,
+		Workers:    usados,
 	}, nil
 }

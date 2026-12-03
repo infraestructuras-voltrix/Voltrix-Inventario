@@ -20,6 +20,7 @@ docker compose up -d --build --wait
 python -m scripts.demo                          # guion por escenas con los equipos falsos
 python -m scripts.demo.criterios --hu 01        # HU-INV-01: plantas
 python -m scripts.demo.criterios --hu 02        # HU-INV-02: activos
+python -m scripts.demo.criterios --hu 05        # HU-INV-05: cambios de estado en lote
 python -m scripts.demo.criterios --hu 01 --solo 3,4
 ```
 
@@ -28,6 +29,11 @@ lee los registros de la API y, en el criterio del 503, detiene `db` y la vuelve 
 terminar. Use `--sin-parar-bd` para saltarse ese criterio. Si el compose usa otro proyecto u
 otros archivos, indíquelos con `--compose-proyecto NOMBRE` y `--compose-archivo RUTA` (se puede
 repetir, por ejemplo para un override de puertos).
+
+La HU-INV-05 y la escena «Telemetría reporta fallas» crean su propia planta y sus propios activos
+para cada ejecución. Muestran el estado y la versión de las filas en PostgreSQL antes del lote,
+después del lote y tras el reenvío. Los datos de la corrida se eliminan al terminar. La demo por
+criterios de esta HU requiere el compose local para preparar los datos y consultar la evidencia.
 
 ## Contra EC2
 

@@ -175,8 +175,7 @@ func ValidarIDs(ids []string, maximo int, campo string) error {
 
 // ValidarCambios comprueba un lote de cambios antes de aplicar ninguno (criterio 9 de
 // HU-INV-05: un lote inválido no escribe nada). Completa el origen por defecto.
-// La zona horaria obligatoria la garantiza la decodificación JSON: time.Time solo acepta
-// RFC 3339 con Z u offset.
+// La capa HTTP convierte las marcas RFC 3339 con zona a time.Time.
 func ValidarCambios(cambios []Cambio) error {
 	ids := make([]string, len(cambios))
 	for i, c := range cambios {

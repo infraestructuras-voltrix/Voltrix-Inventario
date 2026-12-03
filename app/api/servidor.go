@@ -67,6 +67,8 @@ func registrarRutas(mux *http.ServeMux, d Dependencias) error {
 	mux.Handle("GET /activos", manejarListarActivos(d.Catalogo))
 	mux.Handle("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
 
+	mux.Handle("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
+
 	// POST del contrato con respuestas de demostración (ejemplos.go). Cada historia de usuario
 	// registra aquí su operación real.
 	if err := registrarEjemplos(mux, d.Contrato); err != nil {

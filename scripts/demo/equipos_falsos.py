@@ -74,7 +74,6 @@ class Telemetria(EquipoFalso):
         return self.pedir("POST", "/activos/consulta", {"ids": ids})
 
     def actualizar_estados(self, cambios: list[dict[str, Any]]) -> Respuesta:
-        # Hoy es un stub de demo (X-Inventario-Demo: true): solo acepta el cuerpo de ejemplo.
         return self.pedir("POST", "/activos/actualizaciones-estado", {"cambios": cambios})
 
 

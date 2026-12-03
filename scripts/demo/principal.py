@@ -1,7 +1,6 @@
 """Guion del demo: cada escena cuenta qué pasa, lo hace de verdad contra la API y lo comprueba.
 
-Solo usa las operaciones que hoy consultan PostgreSQL de verdad (GET de plantas y activos,
-/health y /openapi.yaml). Los POST siguen siendo respuestas de demostración del contrato.
+Consulta el catálogo, comprueba la salud y reporta fallas de Telemetría sobre activos de prueba.
 """
 
 import sys
@@ -13,6 +12,7 @@ import httpx
 
 from scripts.demo.configuracion import Configuracion, cargar
 from scripts.demo.entorno import DockerLocal, Entorno
+from scripts.demo.estados import escena_fallas
 from scripts.demo.equipos_falsos import ClienteApi, Mantenimiento, Pronostico, Reportes, Telemetria
 from scripts.demo.salida import Respuesta, Salida
 
@@ -94,15 +94,6 @@ def correr(config: Configuracion, salida: Salida, http: httpx.Client, entorno: E
     r = telemetria.consultar_activo("PL-002-TB-01")
     ok = salida.respuesta(r, 200, "Telemetría consulta la misma turbina antes de reportar su lectura.")
     salida.registrar("Escena 2", "Telemetría consulta PL-002-TB-01", ok and _cuerpo(r).get("plantaId") == "PL-002")  # fmt: skip
-    # TODO(T-INV-09): escenas de lotes de Telemetría. Cuando existan los endpoints reales
-    # (HU-06 a HU-10), agregar aquí:
-    #   - telemetria.consultar_lote([...])  → POST /activos/consulta (encontrados y desconocidos)
-    #   - telemetria.actualizar_estados([...]) → POST /activos/actualizaciones-estado
-    #     (aplicado, ignorado por fecha antigua, desconocido) y volver a consultar el activo
-    #     para ver el estado nuevo.
-    # Hoy ambos son stubs de demo (X-Inventario-Demo: true) y no cambian la base.
-    salida.nota("Las escenas de lotes de Telemetría (consulta y actualizaciones-estado) se agregan")
-    salida.nota("cuando esos endpoints dejen de ser respuestas de demostración.")
     salida.pausa()
 
     # --- 3
@@ -128,6 +119,9 @@ def correr(config: Configuracion, salida: Salida, http: httpx.Client, entorno: E
     ok = salida.respuesta(r, 200, "La API responde y confirma la conexión con PostgreSQL.")
     salida.registrar("Escena 4", "GET /health → 200 con baseDatos ok", ok and _cuerpo(r).get("baseDatos") == "ok")  # fmt: skip
     salida.registrar("Escena 4", "toda respuesta trae X-Request-Id", bool(r.cabeceras.get("x-request-id")))  # fmt: skip
+
+    salida.pausa()
+    escena_fallas(salida, telemetria, entorno)
 
     if entorno.disponible:
         salida.linea()
