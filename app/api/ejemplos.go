@@ -45,7 +45,6 @@ func registrarEjemplos(registrar func(string, http.Handler), contrato []byte) er
 	}{
 		{"/plantas", "solar", "creada", "/plantas/PL-001", http.StatusCreated},
 		{"/activos", "panel", "creado", "/activos/PL-001-PS-07", http.StatusCreated},
-		{"/activos/consulta", "", "", "", http.StatusOK},
 	} {
 		operacion := spec.Paths[caso.ruta].Post
 		peticion := operacion.RequestBody.Content["application/json"]
