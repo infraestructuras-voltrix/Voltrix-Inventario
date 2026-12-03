@@ -32,6 +32,44 @@ type resultadoLoteDTO struct {
 	Workers    int                  `json:"workers"`
 }
 
+type resultadoConsultaDTO struct {
+	Encontrados  []activoDTO `json:"encontrados"`
+	Desconocidos []string    `json:"desconocidos"`
+}
+
+// manejarConsultarLote atiende POST /activos/consulta (HU-INV-04): Telemetría valida en una
+// llamada los activos de un lote de lecturas. Los ids que no existen no son un error: vuelven
+// en desconocidos. Los límites (1 a 200, sin repetidos, formato) los valida el caso de uso.
+func manejarConsultarLote(lotes *services.Lotes) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var solicitud struct {
+			IDs []string `json:"ids"`
+		}
+		if err := LeerJSON(w, r, &solicitud); err != nil {
+			ResponderError(w, r, err)
+			return
+		}
+		if solicitud.IDs == nil {
+			ResponderError(w, r, domain.Invalido("ids debe ser un arreglo."))
+			return
+		}
+
+		resultado, err := lotes.Consultar(r.Context(), solicitud.IDs)
+		if err != nil {
+			ResponderError(w, r, err)
+			return
+		}
+		respuesta := resultadoConsultaDTO{
+			Encontrados:  make([]activoDTO, len(resultado.Encontrados)),
+			Desconocidos: resultado.Desconocidos,
+		}
+		for i, activo := range resultado.Encontrados {
+			respuesta.Encontrados[i] = nuevoActivoDTO(activo)
+		}
+		EscribirJSON(w, http.StatusOK, respuesta)
+	}
+}
+
 // time.Parse completa la validación del calendario y la hora. El patrón exige la
 // sintaxis RFC 3339, incluida una zona válida, aun donde el parser de Go es permisivo.
 var marcaRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)

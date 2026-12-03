@@ -8,11 +8,15 @@ import (
 	"net/http"
 	"regexp"
 	"time"
+
+	"voltrix/inventario/app/business/domain"
+	"voltrix/inventario/app/business/services"
 )
 
 type claveRequestID struct{}
 
 var formatoUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var formatoEquipo = regexp.MustCompile(`^equipo-[1-7]$`)
 
 // RequestID devuelve el identificador de la petición en curso (X-Request-Id).
 func RequestID(ctx context.Context) string {
@@ -75,14 +79,29 @@ func registrarPeticion(siguiente http.Handler, log *slog.Logger) http.Handler {
 		if registrada.status == 0 {
 			registrada.status = http.StatusOK
 		}
+		equipo := r.Header.Get("X-Equipo-Consumidor")
+		if !formatoEquipo.MatchString(equipo) {
+			equipo = "desconocido"
+		}
 		log.InfoContext(r.Context(), "petición",
 			"metodo", r.Method,
 			"ruta", r.URL.Path,
-			"status", registrada.status,
+			"estado", registrada.status,
 			"duracionMs", float64(time.Since(inicio).Microseconds())/1000,
 			"requestId", RequestID(r.Context()),
-			"equipoConsumidor", r.Header.Get("X-Equipo-Consumidor"),
+			"equipo", equipo,
 		)
+	})
+}
+
+// requerirBaseDatos comprueba PostgreSQL después de obtener un cupo de admisión.
+func requerirBaseDatos(siguiente http.Handler, salud *services.Salud) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := salud.Verificar(r.Context()); err != nil {
+			ResponderError(w, r, domain.NoDisponible(err))
+			return
+		}
+		siguiente.ServeHTTP(w, r)
 	})
 }
 

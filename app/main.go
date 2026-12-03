@@ -67,6 +67,8 @@ func ejecutar() error {
 	if err != nil {
 		return fmt.Errorf("leer el contrato: %w", err)
 	}
+	// La trazabilidad de las peticiones se mantiene con cualquier LOG_NIVEL.
+	logHTTP := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	manejador, err := api.Nuevo(api.Dependencias{
 		Salud:           salud,
 		Catalogo:        catalogo,
@@ -74,7 +76,7 @@ func ejecutar() error {
 		Contrato:        contrato,
 		Version:         version,
 		MaxConcurrentes: cfg.AdmisionMaxConcurrentes,
-		Log:             slog.Default(),
+		Log:             logHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("armar las rutas: %w", err)

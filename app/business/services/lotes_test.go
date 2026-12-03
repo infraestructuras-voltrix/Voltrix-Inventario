@@ -118,13 +118,18 @@ func TestActualizarEstadosLoteInvalidoNoAplicaNada(t *testing.T) {
 	}
 }
 
-func TestActualizarEstadosPropagaBaseNoDisponible(t *testing.T) {
-	repo := repoConActivos("PL-001-PS-07")
-	repo.err = domain.NoDisponible(errors.New("conexión rechazada"))
-	_, err := NuevoLotes(repo, 4).ActualizarEstados(context.Background(), []domain.Cambio{
-		{ID: "PL-001-PS-07", Estado: "en_mantenimiento", ActualizadoEn: time.Now()},
-	})
-	if !errors.Is(err, domain.ErrNoDisponible) {
-		t.Fatalf("err = %v, quiero no disponible (503)", err)
+func TestActualizarEstadosConBaseNoDisponible(t *testing.T) {
+	for _, causa := range []error{
+		domain.NoDisponible(errors.New("conexión rechazada")),
+		context.DeadlineExceeded,
+	} {
+		repo := repoConActivos("PL-001-PS-07")
+		repo.err = causa
+		_, err := NuevoLotes(repo, 4).ActualizarEstados(context.Background(), []domain.Cambio{
+			{ID: "PL-001-PS-07", Estado: "en_mantenimiento", ActualizadoEn: time.Now()},
+		})
+		if !errors.Is(err, domain.ErrNoDisponible) || !errors.Is(err, causa) {
+			t.Errorf("error = %v, se esperaba no disponible por %v", err, causa)
+		}
 	}
 }
