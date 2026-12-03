@@ -3,6 +3,7 @@
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
     python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
+    python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
     python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
         --ssh ubuntu@inventario-voltrix.duckdns.org --ssh-llave llave.pem --floci
                                                            # HU-INV-08: EC2 y Floci
@@ -24,12 +25,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from subprocess import TimeoutExpired
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
-from scripts.demo import estados, infra
+from scripts.demo import estados, fiabilidad, infra
 from scripts.demo.configuracion import Configuracion, configuracion_de, crear_parser
 from scripts.demo.entorno import DockerLocal, Entorno
 from scripts.demo.equipos_falsos import (
@@ -579,6 +582,137 @@ def _verificar_hu_05(c: Contexto, planta: str, ids: list[str]) -> None:
         s.pausa()
 
 
+def hu_07(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-07 · Respuestas predecibles ante sobrecarga y fallas")
+    if c.toca(1):
+        s.criterio(1, "PostgreSQL responde y /health describe el estado de la API.")
+        r = c.api.enviar("GET", "/health")
+        s.respuesta(r, 200, "Consulta con PostgreSQL disponible.")
+        s.comprobar("HU-07 · Criterio 1", "disponible, ok, versión y tiempo activo", fiabilidad.salud_valida(r, True))
+        s.pausa()
+
+    if c.toca(2) or c.toca(7):
+        _caida_y_recuperacion_hu_07(c)
+
+    if c.toca(3):
+        s.criterio(3, "Una ráfaga concurrente llena la admisión y /health sigue disponible.")
+        if c.entorno.disponible:
+            fiabilidad.verificar_rafaga(c.api, s)
+        else:
+            s.omitir("HU-07 · Criterio 3", "ráfaga de admisión", c.entorno.motivo)
+        s.pausa()
+
+    if c.toca(4):
+        s.criterio(4, "Los errores siguen el esquema Error en JSON.")
+        for ruta, status, codigo in (
+            ("/activos?limit=0", 400, "SOLICITUD_INVALIDA"),
+            ("/no-existe-hu07", 404, "NO_ENCONTRADO"),
+        ):
+            r = c.api.enviar("GET", ruta, "equipo-4")
+            s.respuesta(r, status, f"GET {ruta}")
+            s.comprobar("HU-07 · Criterio 4", f"HTTP {status} {codigo}", fiabilidad.error_valido(r, status, codigo))
+        s.nota("Las pruebas del manejador verifican los sobres 409, 422 y 500.")
+        s.pausa()
+
+    if c.toca(5):
+        s.criterio(5, "Se devuelve el UUID del consumidor o uno generado por Inventario.")
+        id_ = str(uuid4())
+        for enviado in (id_, "", "id-invalido"):
+            r = c.api.enviar("GET", "/health", request_id=enviado or None)
+            recibido = r.cabeceras.get("x-request-id", "")
+            esperado = recibido == enviado if enviado == id_ else fiabilidad.identificador_valido(recibido)
+            s.evidencia("X-Request-Id", [f"enviado: {enviado or '(ausente)'} | recibido: {recibido}"])
+            s.comprobar("HU-07 · Criterio 5", "HTTP 200 con el identificador esperado", r.estado == 200 and esperado)
+        s.pausa()
+
+    if c.toca(6):
+        _logs_hu_07(c)
+
+
+def _caida_y_recuperacion_hu_07(c: Contexto) -> None:
+    s = c.salida
+    if not c.parar_bd or not c.entorno.disponible:
+        motivo = "se pidió --sin-parar-bd" if not c.parar_bd else c.entorno.motivo
+        for numero in (2, 7):
+            if c.toca(numero):
+                s.omitir(f"HU-07 · Criterio {numero}", "detener e iniciar PostgreSQL", motivo)
+        return
+
+    try:
+        identidad = c.entorno.identidad_api() if c.toca(7) else ""
+        s.comando(c.entorno.texto("stop", "db"), "Detener PostgreSQL")
+        try:
+            detenida = c.entorno.parar_bd()
+            if not detenida:
+                s.comprobar("HU-07", "se pudo detener PostgreSQL", False)
+            elif c.toca(2):
+                s.criterio(2, "Con PostgreSQL detenido, /health y las operaciones responden 503.")
+                r = c.api.enviar("GET", "/health")
+                s.respuesta(r, 503, "GET /health con PostgreSQL detenido.")
+                s.comprobar("HU-07 · Criterio 2", "503 no_disponible/error", fiabilidad.salud_valida(r, False))
+                for metodo, ruta, cuerpo in (
+                    ("GET", "/activos?limit=1", None),
+                    ("POST", estados.RUTA, {"cambios": [
+                        estados.cambio(f"HU07-{uuid4().hex}", "en_mantenimiento", estados.POSTERIOR),
+                    ]}),
+                ):
+                    r = c.api.enviar(metodo, ruta, "equipo-2", cuerpo)
+                    s.respuesta(r, 503, f"{metodo} {ruta} con PostgreSQL detenido.")
+                    s.comprobar("HU-07 · Criterio 2", "503 NO_DISPONIBLE con esquema Error", (
+                        fiabilidad.error_valido(r, 503, "NO_DISPONIBLE")
+                    ))
+        finally:
+            s.comando(c.entorno.texto("start", "db"), "Restaurar PostgreSQL")
+            iniciada = c.entorno.iniciar_bd()
+            s.comprobar("HU-07", "PostgreSQL inició", iniciada)
+
+        if c.toca(7) and detenida:
+            s.criterio(7, "PostgreSQL vuelve y la API se recupera sin reiniciarse.")
+            recuperada = iniciada and _esperar_salud(c)
+            s.comprobar("HU-07 · Criterio 7", "/health volvió a 200", recuperada)
+            final = c.entorno.identidad_api()
+            s.evidencia("Contenedor y hora de arranque de la API", [f"Antes: {identidad}", f"Después: {final}"])
+            s.comprobar("HU-07 · Criterio 7", "La API conserva su contenedor y hora de arranque", identidad == final)
+    except (OSError, RuntimeError, TimeoutExpired) as error:
+        s.comprobar("HU-07", f"No se pudo completar la prueba con Docker: {error}", False)
+    s.pausa()
+
+
+def _logs_hu_07(c: Contexto) -> None:
+    s = c.salida
+    escena = "HU-07 · Criterio 6"
+    s.criterio(6, "Cada petición tiene un registro JSON con su equipo e identificador.")
+    if not c.entorno.disponible:
+        s.omitir(escena, "leer los logs de la API", c.entorno.motivo)
+        return
+    esperados = {}
+    for cabecera, equipo in (("equipo-4", "equipo-4"), ("equipo-9", "desconocido"), (None, "desconocido")):
+        id_ = str(uuid4())
+        r = c.api.enviar("GET", "/health", cabecera, request_id=id_)
+        s.comprobar(escena, f"X-Equipo-Consumidor {cabecera or '(ausente)'} → HTTP 200", (
+            r.estado == 200 and r.cabeceras.get("x-request-id") == id_
+        ))
+        esperados[id_] = equipo
+    s.comando(c.entorno.texto("logs", "--no-color", "--tail", "2000", "api"), "Registros de la API")
+    try:
+        registros = fiabilidad.registros_peticion(c.entorno.registros(), set(esperados))
+    except (OSError, TimeoutExpired) as error:
+        s.comprobar(escena, f"No se pudieron leer los logs de la API: {error}", False)
+        return
+    s.evidencia("Registros de los equipos de esta corrida", [json.dumps(r, ensure_ascii=False) for r in registros])
+    s.comprobar(escena, "Una línea JSON por requestId, con los campos y equipos esperados", (
+        len(registros) == len(esperados) and {r["requestId"] for r in registros} == esperados.keys()
+        and all(
+            r.get("ruta") == "/health" and r.get("metodo") == "GET" and r.get("estado") == 200
+            and type(r.get("duracionMs")) in (int, float) and r["duracionMs"] >= 0
+            and r.get("equipo") == esperados[r["requestId"]]
+            for r in registros
+        )
+    ))
+    s.pausa()
+
+
 # ---------------------------------------------------------------------------------------------
 # HU-INV-08 · Inventario desplegado en EC2 y en Floci
 # ---------------------------------------------------------------------------------------------
@@ -871,9 +1005,10 @@ HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
     "05": hu_05,
+    "07": hu_07,
     "08": hu_08,
 }
-PENDIENTES = ("03", "04", "06", "07")
+PENDIENTES = ("03", "04", "06")
 
 
 def _parser() -> argparse.ArgumentParser:

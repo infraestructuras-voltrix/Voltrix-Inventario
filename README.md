@@ -111,7 +111,7 @@ Para la HU de actualización por lotes, el pool va en `app/business/workers` seg
 | `PUERTO` | `8080` | Puerto HTTP |
 | `DB_MAX_CONEXIONES` | `4` | Tamaño del pool de conexiones |
 | `WORKERS` | `4` | Workers del pool de lotes (no puede superar `DB_MAX_CONEXIONES`) |
-| `ADMISION_MAX_CONCURRENTES` | `32` | Peticiones de negocio simultáneas antes de responder 429 |
+| `INVENTARIO_MAX_CONCURRENCIA` | `32` | Peticiones de negocio simultáneas antes de responder 429. También se acepta `ADMISION_MAX_CONCURRENTES` si falta la variable nueva |
 | `LOG_NIVEL` | `info` | `debug`, `info`, `warn` o `error` |
 
 Si un valor no es válido, el servicio no arranca y el log indica qué variable corregir.
