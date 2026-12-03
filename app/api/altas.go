@@ -63,3 +63,35 @@ func manejarCrearActivo(altas *services.Altas) http.HandlerFunc {
 		EscribirJSON(w, http.StatusCreated, nuevoActivoDTO(activo))
 	}
 }
+
+// plantaAltaDTO es el esquema PlantaAlta del contrato.
+type plantaAltaDTO struct {
+	ID                   string   `json:"id"`
+	Nombre               string   `json:"nombre"`
+	Tipo                 string   `json:"tipo"`
+	ClienteID            string   `json:"clienteId"`
+	Municipio            *string  `json:"municipio"`
+	CapacidadInstaladaKw *float64 `json:"capacidadInstaladaKw"`
+}
+
+// manejarCrearPlanta atiende POST /plantas (HU-INV-03): registra una planta y responde 201 con
+// la planta creada y su ruta en Location.
+func manejarCrearPlanta(altas *services.Altas) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var dto plantaAltaDTO
+		if err := LeerJSON(w, r, &dto); err != nil {
+			ResponderError(w, r, err)
+			return
+		}
+		planta, err := altas.RegistrarPlanta(r.Context(), domain.PlantaNueva{
+			ID: dto.ID, Nombre: dto.Nombre, Tipo: dto.Tipo, ClienteID: dto.ClienteID,
+			Municipio: dto.Municipio, CapacidadInstaladaKw: dto.CapacidadInstaladaKw,
+		})
+		if err != nil {
+			ResponderError(w, r, err)
+			return
+		}
+		w.Header().Set("Location", "/plantas/"+planta.ID)
+		EscribirJSON(w, http.StatusCreated, nuevaPlantaDTO(planta))
+	}
+}

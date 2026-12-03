@@ -8,8 +8,8 @@ import (
 	"voltrix/inventario/app/business/domain"
 )
 
-// Altas es el caso de uso de registro de recursos del catálogo (HU-INV-03): hoy, activos en
-// una planta existente. El registro de plantas (POST /plantas) se agrega aquí mismo.
+// Altas es el caso de uso de registro de recursos del catálogo (HU-INV-03): plantas y activos
+// en una planta existente.
 type Altas struct {
 	repositorio RepositorioAltas
 	ahora       func() time.Time
@@ -48,4 +48,33 @@ func (a *Altas) RegistrarActivo(ctx context.Context, nuevo domain.ActivoNuevo) (
 			Mensaje: "La planta " + nuevo.PlantaID + " no está registrada.", Causa: err}
 	}
 	return activo, err
+}
+
+// RegistrarPlanta valida la planta, le asigna la marca creadoEn y la guarda. Sin capacidad
+// declarada queda en 0: una planta recién registrada aún no tiene activos de generación.
+// Responde Duplicado (409) si el id ya existe.
+func (a *Altas) RegistrarPlanta(ctx context.Context, nueva domain.PlantaNueva) (domain.Planta, error) {
+	if err := domain.ValidarPlantaNueva(nueva); err != nil {
+		return domain.Planta{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, EsperaConsulta)
+	defer cancel()
+
+	planta := domain.Planta{
+		ID:        nueva.ID,
+		Nombre:    nueva.Nombre,
+		Tipo:      nueva.Tipo,
+		ClienteID: nueva.ClienteID,
+		Municipio: nueva.Municipio,
+		CreadoEn:  a.ahora().UTC().Truncate(time.Microsecond),
+	}
+	if nueva.CapacidadInstaladaKw != nil {
+		planta.CapacidadInstaladaKw = *nueva.CapacidadInstaladaKw
+	}
+	guardada, err := a.repositorio.InsertarPlanta(ctx, planta)
+	if errors.Is(err, domain.ErrDuplicado) {
+		return domain.Planta{}, &domain.Error{Categoria: domain.ErrDuplicado,
+			Mensaje: "Ya existe una planta con el identificador " + nueva.ID + ".", Causa: err}
+	}
+	return guardada, err
 }
