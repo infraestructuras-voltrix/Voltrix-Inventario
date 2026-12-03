@@ -100,7 +100,7 @@ func TestActualizarEstadosHTTP(t *testing.T) {
 	r := pedir(h, http.MethodPost, ruta, lote(desconocido, valido))
 	respuesta := decodificar[resultadoLoteDTO](t, r)
 	if r.Code != http.StatusOK || r.Header().Get("X-Inventario-Demo") != "" ||
-		respuesta.Workers != 1 || respuesta.DuracionMs < 0 || len(respuesta.Resultados) != 2 ||
+		respuesta.Workers != 2 || respuesta.DuracionMs < 0 || len(respuesta.Resultados) != 2 ||
 		len(respuesta.Resumen) != len(domain.Resultados) || respuesta.Resumen["actualizado"] != 1 || respuesta.Resumen["desconocido"] != 1 {
 		t.Fatalf("respuesta = %d %s", r.Code, r.Body)
 	}

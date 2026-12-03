@@ -40,4 +40,16 @@ type RepositorioLotes interface {
 	AplicarCambio(ctx context.Context, cambio domain.Cambio) (domain.ResultadoCambio, error)
 }
 
+// RepositorioAltas registra recursos nuevos en el catálogo (HU-INV-03). Lo implementa
+// infrastructure.Altas.
+type RepositorioAltas interface {
+	// InsertarActivo guarda el activo y lo devuelve como quedó en la base. Devuelve un error de
+	// categoría domain.ErrDuplicado si el id ya existe y domain.ErrPlantaDesconocida si la
+	// planta no existe.
+	InsertarActivo(ctx context.Context, activo domain.Activo) (domain.Activo, error)
+	// InsertarPlanta guarda la planta y la devuelve como quedó en la base. Devuelve un error de
+	// categoría domain.ErrDuplicado si el id ya existe.
+	InsertarPlanta(ctx context.Context, planta domain.Planta) (domain.Planta, error)
+}
+
 // Cada historia de usuario nueva agrega aquí el puerto de su repositorio.
