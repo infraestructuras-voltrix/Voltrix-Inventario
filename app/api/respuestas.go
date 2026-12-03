@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -97,7 +98,7 @@ func LeerJSON(w http.ResponseWriter, r *http.Request, destino any) error {
 		return domain.Invalido("El cuerpo no es un JSON válido para esta operación.",
 			domain.Detalle{Campo: "cuerpo", Problema: err.Error()})
 	}
-	if decodificador.More() {
+	if err := decodificador.Decode(new(json.RawMessage)); err != io.EOF {
 		return domain.Invalido("El cuerpo debe contener un único objeto JSON.")
 	}
 	return nil

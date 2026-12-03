@@ -15,10 +15,23 @@ func TestPuedeTransicionar(t *testing.T) {
 		{"en_mantenimiento", "fuera_de_servicio"}: true,
 		{"fuera_de_servicio", "en_mantenimiento"}: true,
 	}
+	marca := time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC)
 	for _, desde := range EstadosActivo {
 		for _, hacia := range EstadosActivo {
 			if got, want := PuedeTransicionar(desde, hacia), permitidas[[2]string{desde, hacia}]; got != want {
 				t.Errorf("PuedeTransicionar(%s, %s) = %v, quiero %v", desde, hacia, got, want)
+			}
+			esperado := ResultadoTransicionInvalida
+			switch {
+			case permitidas[[2]string{desde, hacia}]:
+				esperado = ResultadoActualizado
+			case desde == hacia:
+				esperado = ResultadoSinCambios
+			}
+			vigente := EstadoVigente{Estado: desde, ActualizadoEn: marca}
+			cambio := Cambio{Estado: hacia, ActualizadoEn: marca.Add(time.Second)}
+			if got := Decidir(vigente, cambio); got != esperado {
+				t.Errorf("Decidir(%s, %s) = %s, quiero %s", desde, hacia, got, esperado)
 			}
 		}
 	}
