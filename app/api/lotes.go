@@ -74,7 +74,9 @@ func manejarActualizarEstados(lotes *services.Lotes) http.HandlerFunc {
 		}
 		respuesta := resultadoLoteDTO{
 			Resultados: make([]resultadoCambioDTO, len(resultado.Resultados)),
-			Resumen: resultado.Resumen, DuracionMs: resultado.DuracionMs, Workers: resultado.Workers,
+			Resumen:    resultado.Resumen,
+			DuracionMs: resultado.DuracionMs,
+			Workers:    resultado.Workers,
 		}
 		for i, item := range resultado.Resultados {
 			dto := resultadoCambioDTO{ID: item.ID, Resultado: item.Resultado, EstadoVigente: item.EstadoVigente}
