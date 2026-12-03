@@ -1061,6 +1061,12 @@ def main(
         salida.linea(f"✗ --solo espera números separados por comas (recibió {args.solo!r}).")
         return SIN_EJECUTAR
     solo = {int(x) for x in args.solo.split(",") if x.strip().isdigit()}
+    if args.floci:
+        # Sin `source infra/floci/entorno.sh` (por ejemplo en fish), kubectl no sabe llegar a Floci.
+        agregadas = infra.entorno_floci(Path.cwd(), os.environ)  # type: ignore[arg-type]
+        if agregadas:
+            salida.nota("Entorno de Floci cargado por la demo (como infra/floci/entorno.sh): "
+                        + ", ".join(agregadas))  # fmt: skip
     with ExitStack() as pila:
         # --floci sin --url ni DEMO_URL: la API es la de Floci, por kubectl proxy hacia el Service
         # (como infra/floci/abrir-api.sh), abierto solo mientras dura la demo.
