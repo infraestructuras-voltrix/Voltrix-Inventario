@@ -1,4 +1,8 @@
+# Secretos: nunca se versionan (infra/README.md, sección 6)
 .env
+*.pem
+*.tfstate
+*.tfstate.*
 __pycache__/
 
 # Reportes de pruebas
