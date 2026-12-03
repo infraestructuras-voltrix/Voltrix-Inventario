@@ -111,7 +111,7 @@ dominio_apunta() {
   if [[ "$resuelta" == "$ip" ]]; then
     echo "✓ coinciden"
   else
-    echo "✗ NO coinciden: actualizar DuckDNS (infra/README.md, sección 4)"
+    echo "✗ NO coinciden: actualizar DuckDNS (infra/README.md, sección 5)"
   fi
 }
 
