@@ -86,7 +86,8 @@ kubectl get pods,svc,endpointslices,configmap,secret,pvc -n inventario
 infra/floci/abrir-api.sh             # API en http://localhost:18096/... (kubectl proxy)
 ```
 
-**Comprobar** (en otra terminal, también con `source infra/floci/entorno.sh`):
+**Comprobar** (en una terminal **bash** con `source infra/floci/entorno.sh`; la demo abre su propio
+`kubectl proxy`, no hace falta `abrir-api.sh`):
 
 ```bash
 python -m scripts.demo.criterios --hu 08 --floci --solo 5,6   # 2/2 Ready, envFrom, escritura entre réplicas, borrado de un pod
