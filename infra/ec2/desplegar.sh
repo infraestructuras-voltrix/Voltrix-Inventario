@@ -35,6 +35,7 @@ repositorio="${REPOSITORIO:-$(gh repo view --json nameWithOwner --jq .nameWithOw
 # --- 1. Parámetros --------------------------------------------------------------------------
 # Sin arreglos asociativos: funciona también con el bash 3.2 de macOS.
 tipo=t3.micro
+puerto=7060
 vpc=""
 subred=""
 sobrescrituras=()
@@ -51,6 +52,9 @@ while IFS='=' read -r clave valor || [[ -n "$clave" ]]; do
     *)
       if [[ "$clave" == InstanceType && -n "$valor" ]]; then
         tipo="$valor"
+      fi
+      if [[ "$clave" == ApiPuerto && -n "$valor" ]]; then
+        puerto="$valor"
       fi
       if [[ -n "$valor" ]]; then
         sobrescrituras+=("$clave=$valor")
@@ -137,5 +141,11 @@ else
 fi
 
 paso "Listo"
-echo "API:   http://$ip:8080/health"
-echo "SSH:   la llave está en Parameter Store, /ec2/keypair/$llave_id"
+echo "API:      http://$ip:$puerto/health"
+echo "Contrato: http://$ip:$puerto/openapi.yaml"
+echo "SSH:      la llave está en Parameter Store, /ec2/keypair/$llave_id"
+echo
+echo "Si la IP o el puerto cambiaron (pila nueva), el mismo día:"
+echo "  - actualizar DuckDNS (inventario-voltrix.duckdns.org) para que apunte a $ip, y"
+echo "  - actualizar la fila de Inventario en el Directorio de servicios (URL base, contrato,"
+echo "    /health y fecha). Ver infra/README.md, sección 4."

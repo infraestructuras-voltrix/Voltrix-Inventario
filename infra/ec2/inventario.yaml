@@ -17,6 +17,12 @@ Parameters:
     Type: String
     Default: 0.0.0.0/0
     Description: CIDR IPv4 autorizado para SSH (el pipeline de CD entra desde runners de GitHub con IP variable; el acceso exige la llave)
+  ApiPuerto:
+    Type: Number
+    Default: 7060
+    MinValue: 1024
+    MaxValue: 65535
+    Description: Puerto público de la API en el host (el de la URL del Directorio); el contenedor escucha en el 8080
   InstanceType:
     Type: String
     Default: t3.micro
@@ -38,10 +44,12 @@ Resources:
     Properties:
       GroupDescription: Acceso HTTP a Inventario y SSH del pipeline de CD
       VpcId: !Ref VpcId
+      # Solo la API y el SSH del CD. PostgreSQL (5432) no se publica: vive en la red interna
+      # del compose.
       SecurityGroupIngress:
         - IpProtocol: tcp
-          FromPort: 8080
-          ToPort: 8080
+          FromPort: !Ref ApiPuerto
+          ToPort: !Ref ApiPuerto
           CidrIp: !Ref ApiClientCidr
         - IpProtocol: tcp
           FromPort: 22
@@ -104,7 +112,7 @@ Resources:
           install -d -o ubuntu -g ubuntu -m 0750 "$dir"
           if [ ! -f "$dir/.env" ]; then
             umask 077
-            printf 'POSTGRES_PASSWORD=%s\nAPI_PUERTO_HOST=8080\n' "$(openssl rand -hex 32)" > "$dir/.env"
+            printf 'POSTGRES_PASSWORD=%s\nAPI_PUERTO_HOST=${ApiPuerto}\n' "$(openssl rand -hex 32)" > "$dir/.env"
             chown ubuntu:ubuntu "$dir/.env"
           fi
           free -m
@@ -115,7 +123,7 @@ Outputs:
     Description: IP elástica de la instancia (secreto EC2_HOST)
     Value: !Ref IpPublica
   ApiUrl:
-    Value: !Sub 'http://${IpPublica}:8080'
+    Value: !Sub 'http://${IpPublica}:${ApiPuerto}'
   LlaveId:
     Description: KeyPairId; la llave privada está en Parameter Store, /ec2/keypair/<LlaveId>
     Value: !GetAtt LlaveDespliegue.KeyPairId

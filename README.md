@@ -172,19 +172,19 @@ Requisitos: AWS CLI v2 con credenciales (`aws configure`), GitHub CLI autenticad
 
 | Paso | Qué hace |
 |---|---|
-| Parámetros | Lee [infra/ec2/parametros.env](infra/ec2/parametros.env) (`t3.micro`, API y SSH abiertos). Si `VpcId` y `PublicSubnet` están vacíos, usa la VPC por defecto y una subred en una zona donde exista el tipo de instancia. |
-| Pila | `aws cloudformation deploy`: instancia, grupo de seguridad (solo 22 y 8080; PostgreSQL no se publica), llave SSH del pipeline (la privada queda en Parameter Store) e IP elástica, que no cambia al reiniciar. |
+| Parámetros | Lee [infra/ec2/parametros.env](infra/ec2/parametros.env) (`t3.micro`, puerto público de la API `ApiPuerto=7060`, API y SSH abiertos). Si `VpcId` y `PublicSubnet` están vacíos, usa la VPC por defecto y una subred en una zona donde exista el tipo de instancia. |
+| Pila | `aws cloudformation deploy`: instancia, grupo de seguridad (solo 22 y el puerto de la API; PostgreSQL no se publica), llave SSH del pipeline (la privada queda en Parameter Store) e IP elástica, que no cambia al reiniciar. |
 | Arranque | Espera a que la instancia termine de configurar swap de 1 GiB, Docker con Compose, el usuario `ubuntu` en el grupo `docker` y `~/voltrix-inventario/.env` con una contraseña generada en la instancia. |
 | Secretos | Carga `EC2_HOST`, `EC2_USUARIO` y `EC2_LLAVE_SSH` en el repositorio con `gh secret set`. |
 | Despliegue | Lanza el workflow CD sobre `main` (si `cd.yml` ya está en `main`). |
 
-Se puede ejecutar de nuevo sin riesgo: solo cambia la pila si cambió la plantilla o los parámetros. Para eliminar la instancia, la IP y la llave: `aws cloudformation delete-stack --stack-name voltrix-inventario`. Esto borra también los datos de la base, que viven en el disco de la instancia.
+Se puede ejecutar de nuevo sin riesgo: solo cambia la pila si cambió la plantilla o los parámetros (un cambio en el arranque de la instancia, como `ApiPuerto`, la detiene y la vuelve a iniciar). Guía completa de la infraestructura, con Floci: [infra/README.md](infra/README.md). Para eliminar la instancia, la IP y la llave: `aws cloudformation delete-stack --stack-name voltrix-inventario`. Esto borra también los datos de la base, que viven en el disco de la instancia.
 
 ```bash
 # En la EC2, para comprobar el estado
 cd ~/voltrix-inventario
 docker compose ps
-curl -fsS http://localhost:8080/health
+curl -fsS "http://$(docker compose port api 8080)/health"
 ```
 
 **Volver a una versión anterior** (en la EC2):
@@ -193,7 +193,7 @@ curl -fsS http://localhost:8080/health
 **Probar el despliegue desde fuera de la EC2** (PowerShell; reemplazar la IP):
 
 ```powershell
-$base = 'http://IP-PUBLICA:8080'
+$base = 'http://inventario-voltrix.duckdns.org:7060'   # o http://IP-PUBLICA:<ApiPuerto>
 $salud = Invoke-RestMethod "$base/health" -TimeoutSec 10
 if ($salud.estado -ne 'disponible' -or $salud.baseDatos -ne 'ok') { throw 'Falló salud' }
 $salud.version                                                             # commit desplegado
