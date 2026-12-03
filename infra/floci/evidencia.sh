@@ -88,18 +88,22 @@ consultar_api() {
 }
 
 # 20 peticiones desde un pod temporal dentro del clúster (un port-forward se pega a un solo
-# pod) y cuántas registró cada réplica en su log JSON.
+# pod) y cuántas registró cada réplica en su log JSON. Cada petición lleva un X-Request-Id en
+# formato UUID con un prefijo propio de esta corrida: la API conserva un X-Request-Id válido,
+# así que el prefijo permite contar en los logs solo estas peticiones. X-Equipo-Consumidor es
+# equipo-1 (nosotros), porque la API solo acepta equipo-1 a equipo-7.
 reparto_entre_replicas() {
-  local equipo="evidencia-$(date +%s)"
+  local corrida
+  corrida="$(printf '%08x' "$(date +%s)")-0000-4000-8000"
   echo "\$ kubectl run (curlimages/curl) → 20 × GET http://inventario.$NAMESPACE.svc:8080/activos?limit=1"
   kubectl run "reparto-$(date +%s)" -n "$NAMESPACE" --rm -i -q --restart=Never \
     --image=curlimages/curl:8.11.1 --command -- sh -c \
-    "for i in \$(seq 1 20); do curl -s -o /dev/null -w '%{http_code} ' -H 'X-Equipo-Consumidor: $equipo' 'http://inventario.$NAMESPACE.svc:8080/activos?limit=1'; done; echo" || true
+    "for i in \$(seq 1 20); do curl -s -o /dev/null -w '%{http_code} ' -H 'X-Equipo-Consumidor: equipo-1' -H \"X-Request-Id: $corrida-\$(printf '%012x' \$i)\" 'http://inventario.$NAMESPACE.svc:8080/activos?limit=1'; done; echo" || true
   echo
-  echo "\$ kubectl logs -l $SELECTOR_API --prefix | grep '\"msg\":\"petición\"' | grep $equipo  (peticiones por réplica)"
+  echo "\$ kubectl logs -l $SELECTOR_API --prefix | grep '\"msg\":\"petición\"' | grep $corrida  (peticiones por réplica)"
   sleep 1
   { kubectl logs -n "$NAMESPACE" -l "$SELECTOR_API" -c api --prefix --tail=-1 |
-    grep '"msg":"petición"' | grep "$equipo" || true; } |
+    grep '"msg":"petición"' | grep "\"requestId\":\"$corrida-" || true; } |
     awk '{print $1}' | sort | uniq -c
 }
 

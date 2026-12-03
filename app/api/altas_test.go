@@ -13,6 +13,7 @@ import (
 type altasFalsas struct {
 	err       error
 	insertado *domain.Activo
+	planta    *domain.Planta
 }
 
 func (a *altasFalsas) InsertarActivo(_ context.Context, activo domain.Activo) (domain.Activo, error) {
@@ -21,6 +22,14 @@ func (a *altasFalsas) InsertarActivo(_ context.Context, activo domain.Activo) (d
 	}
 	a.insertado = &activo
 	return activo, nil
+}
+
+func (a *altasFalsas) InsertarPlanta(_ context.Context, planta domain.Planta) (domain.Planta, error) {
+	if a.err != nil {
+		return domain.Planta{}, a.err
+	}
+	a.planta = &planta
+	return planta, nil
 }
 
 func servidorConAltas(t *testing.T, repo *altasFalsas) http.Handler {
@@ -93,5 +102,54 @@ func TestCrearActivoErroresDelRepositorio(t *testing.T) {
 		if cuerpo := decodificar[cuerpoError](t, w); w.Code != c.status || cuerpo.Codigo != c.codigo || cuerpo.Mensaje == "" {
 			t.Errorf("%v: HTTP %d %+v", c.err, w.Code, cuerpo)
 		}
+	}
+}
+
+func TestCrearPlanta(t *testing.T) {
+	repo := &altasFalsas{}
+	w := pedir(servidorConAltas(t, repo), "POST", "/plantas",
+		`{"id":"PL-090","nombre":"Microplanta Solar Jamundí","tipo":"solar","clienteId":"CLI-COOP-01","municipio":"Jamundí","capacidadInstaladaKw":120.5}`)
+	if w.Code != http.StatusCreated || w.Header().Get("Location") != "/plantas/PL-090" ||
+		w.Header().Get("X-Inventario-Demo") != "" {
+		t.Fatalf("HTTP %d Location=%q %s", w.Code, w.Header().Get("Location"), w.Body)
+	}
+	cuerpo := decodificar[map[string]any](t, w)
+	if cuerpo["municipio"] != "Jamundí" || cuerpo["capacidadInstaladaKw"] != 120.5 || cuerpo["creadoEn"] == "" {
+		t.Fatalf("cuerpo = %v", cuerpo)
+	}
+
+	// Sin municipio ni capacidad: la planta nace sin activos, con capacidad 0.
+	w = pedir(servidorConAltas(t, repo), "POST", "/plantas",
+		`{"id":"PL-091","nombre":"Parque Eólico","tipo":"eolica","clienteId":"CLI-02"}`)
+	if w.Code != http.StatusCreated || repo.planta == nil || repo.planta.Municipio != nil || repo.planta.CapacidadInstaladaKw != 0 {
+		t.Fatalf("HTTP %d insertada = %+v", w.Code, repo.planta)
+	}
+}
+
+func TestCrearPlantaSolicitudInvalida(t *testing.T) {
+	for nombre, cuerpo := range map[string]string{
+		"sin nombre":         `{"id":"PL-090","tipo":"solar","clienteId":"CLI-01"}`,
+		"tipo desconocido":   `{"id":"PL-090","nombre":"X","tipo":"nuclear","clienteId":"CLI-01"}`,
+		"cliente inválido":   `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI 01"}`,
+		"capacidad negativa": `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI-01","capacidadInstaladaKw":-1}`,
+		"campo extra":        `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI-01","color":"rojo"}`,
+		"id inválido":        `{"id":"PL 090","nombre":"X","tipo":"solar","clienteId":"CLI-01"}`,
+	} {
+		repo := &altasFalsas{}
+		w := pedir(servidorConAltas(t, repo), "POST", "/plantas", cuerpo)
+		if c := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || c.Codigo != "SOLICITUD_INVALIDA" {
+			t.Errorf("%s: HTTP %d %+v", nombre, w.Code, c)
+		}
+		if repo.planta != nil {
+			t.Errorf("%s: no debía insertar", nombre)
+		}
+	}
+}
+
+func TestCrearPlantaDuplicada(t *testing.T) {
+	w := pedir(servidorConAltas(t, &altasFalsas{err: &domain.Error{Categoria: domain.ErrDuplicado}}), "POST", "/plantas",
+		`{"id":"PL-001","nombre":"X","tipo":"solar","clienteId":"CLI-01"}`)
+	if c := decodificar[cuerpoError](t, w); w.Code != http.StatusConflict || c.Codigo != "DUPLICADO" || c.Mensaje == "" {
+		t.Fatalf("HTTP %d %+v", w.Code, c)
 	}
 }

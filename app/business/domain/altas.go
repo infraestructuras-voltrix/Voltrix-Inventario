@@ -3,6 +3,7 @@ package domain
 import (
 	"slices"
 	"time"
+	"unicode/utf8"
 )
 
 // EstadoInicial es el estado de un activo que se registra sin indicarlo (contrato, ActivoAlta).
@@ -50,4 +51,45 @@ func ValidarActivoNuevo(a *ActivoNuevo) error {
 // PlantaDesconocida indica que la planta a la que se quiere asociar un recurso no existe (422).
 func PlantaDesconocida(mensaje string) *Error {
 	return &Error{Categoria: ErrPlantaDesconocida, Mensaje: mensaje}
+}
+
+// Longitud máxima de nombre y municipio de una planta (contrato, PlantaAlta).
+const MaxTextoPlanta = 120
+
+// PlantaNueva es una planta por registrar (esquema PlantaAlta del contrato). El servidor asigna
+// CreadoEn al guardarla.
+type PlantaNueva struct {
+	ID                   string
+	Nombre               string
+	Tipo                 string
+	ClienteID            string
+	Municipio            *string  // opcional
+	CapacidadInstaladaKw *float64 // opcional: sin activos todavía, la suma de sus activos es 0
+}
+
+// ValidarPlantaNueva comprueba la planta contra el contrato.
+func ValidarPlantaNueva(p PlantaNueva) error {
+	var detalles []Detalle
+	if !IdentificadorValido(p.ID) {
+		detalles = append(detalles, Detalle{Campo: "id", Problema: "no cumple el formato de identificador"})
+	}
+	if n := utf8.RuneCountInString(p.Nombre); n == 0 || n > MaxTextoPlanta {
+		detalles = append(detalles, Detalle{Campo: "nombre", Problema: "debe tener entre 1 y 120 caracteres"})
+	}
+	if !slices.Contains(TiposPlanta, p.Tipo) {
+		detalles = append(detalles, Detalle{Campo: "tipo", Problema: "debe ser solar, eolica o hibrida"})
+	}
+	if !IdentificadorValido(p.ClienteID) {
+		detalles = append(detalles, Detalle{Campo: "clienteId", Problema: "no cumple el formato de identificador"})
+	}
+	if p.Municipio != nil && utf8.RuneCountInString(*p.Municipio) > MaxTextoPlanta {
+		detalles = append(detalles, Detalle{Campo: "municipio", Problema: "admite como máximo 120 caracteres"})
+	}
+	if c := p.CapacidadInstaladaKw; c != nil && !(*c >= 0) {
+		detalles = append(detalles, Detalle{Campo: "capacidadInstaladaKw", Problema: "debe ser mayor o igual que 0"})
+	}
+	if len(detalles) > 0 {
+		return Invalido("La planta no es válida.", detalles...)
+	}
+	return nil
 }
