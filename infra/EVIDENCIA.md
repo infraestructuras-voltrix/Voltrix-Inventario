@@ -17,8 +17,8 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 | 2 | Solo el puerto de la API (+ 22 del CD), 5432 cerrado, swap, límites 128/256 MiB | ✓ 03/12/2026: `t3.micro` (1 GiB) creada con el IaC, swap de 1 GiB, límites 128/256 MiB, solo 7060 y 22 | Demo (abajo) + [`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md) |
 | 3 | El catálogo sobrevive a reinicios, la semilla no se duplica | ✓ 03/12/2026: total 1270 y volumen anterior al último arranque de la API | Demo (abajo) + [`ec2/EVIDENCIA.md`](ec2/EVIDENCIA.md) |
 | 4 | Fila del Directorio actualizada el mismo día | ☐ revisar la hoja | Contrato publicado ✓ (abajo) |
-| 5 | 2/2 réplicas Ready, Service, ConfigMap, Secret | ✓ 01/12/2026 (pods y Service); ConfigMap/Secret pendientes de la nueva sección | `floci/EVIDENCIA.md` |
-| 6 | Escritura por una réplica y lectura por la otra; borrado de un pod | ☐ pendiente de ejecutar con la imagen `3421886` (trae la escritura real de HU-INV-05) | Demo `--floci --solo 5,6` |
+| 5 | 2/2 réplicas Ready, Service, ConfigMap, Secret | ✓ 03/12/2026: 2/2 Ready, 2 endpoints, `envFrom` del ConfigMap `inventario-config` y del Secret `inventario-db` | Demo (abajo) + [`floci/EVIDENCIA.md`](floci/EVIDENCIA.md) |
+| 6 | Escritura por una réplica y lectura por la otra; borrado de un pod | ✓ 03/12/2026: A escribe y B lee (y al revés); al borrar un pod, 60/60 peticiones con 200 por el Service y el pod se recrea | Demo (abajo) |
 | 7 | README de `infra/` reproducible y sin secretos en git | ◐ README ✓ y ningún secreto versionado ✓; falta que otra persona lo siga de punta a punta | [README](README.md) |
 
 ## Decisiones
@@ -37,6 +37,32 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 - **Puerto 22 abierto:** lo usa el CD (GitHub Actions) para desplegar y solo entra con la llave
   privada. PostgreSQL no se publica. Pendiente de confirmar con el docente; si exige «solo el
   puerto de la API», el CD pasa a SSM Session Manager en la entrega final.
+
+## Floci · 03/12/2026
+
+Clúster recreado desde cero con `infra/floci/crear.sh` y `infra/floci/desplegar-app.sh` (imagen
+`47cf254`, con la escritura real de HU-INV-05):
+
+```text
+$ source infra/floci/entorno.sh
+$ python -m scripts.demo.criterios --hu 08 --floci --solo 5,6 --rapido --sin-color
+  ✓ HU-08 · Criterio 5: Deployment inventario: 2/2 réplicas Ready (se esperaban 2/2)
+  ✓ HU-08 · Criterio 5: Service inventario con 2 endpoints listos (se esperaban 2)
+  ✓ HU-08 · Criterio 5: la configuración llega por el ConfigMap inventario-config
+  ✓ HU-08 · Criterio 5: la contraseña llega por el Secret inventario-db
+  ✓ HU-08 · Criterio 5: el ConfigMap y el Secret existen en el namespace
+  ✓ HU-08 · Criterio 6: POST por A → 200 actualizado (en_mantenimiento, 2026-12-03T18:00:24Z)
+  ✓ HU-08 · Criterio 6: la réplica B ve lo que escribió A: en_mantenimiento
+  ✓ HU-08 · Criterio 6: POST por B → 200 actualizado (operativo, 2026-12-03T18:00:25Z)
+  ✓ HU-08 · Criterio 6: la réplica A ve lo que escribió B: operativo
+  ✓ HU-08 · Criterio 6: el Service siguió respondiendo: 60/60 con 200
+  ✓ HU-08 · Criterio 6: el pod se recreó: 2 réplicas Ready y inventario-76694669f7-l2rld ya no está
+  Todo salió como se esperaba (11 comprobaciones)
+```
+
+Cada réplica se consulta por su propio `kubectl port-forward pod/…` (no por el Service), así que
+A y B son de verdad pods distintos; el borrado se hace mientras corren 60 peticiones por
+`kubectl proxy` hacia el Service.
 
 ## EC2 · 03/12/2026 (después de pasarla al IaC)
 
