@@ -19,6 +19,8 @@ type Dependencias struct {
 	// Lotes atiende POST /activos/consulta (HU-INV-04) y POST /activos/actualizaciones-estado
 	// (HU-INV-05). Cada historia registra su ruta en registrarRutas y la quita de ejemplos.go.
 	Lotes *services.Lotes
+	// Altas atiende POST /activos (HU-INV-03).
+	Altas *services.Altas
 	// Contrato es el contenido de docs/openapi.yaml, publicado en GET /openapi.yaml y fuente
 	// de las respuestas de demostración de los POST.
 	Contrato []byte
@@ -73,6 +75,7 @@ func registrarRutas(mux *http.ServeMux, d Dependencias) error {
 
 	registrarNegocio("POST /activos/consulta", manejarConsultarLote(d.Lotes))
 	registrarNegocio("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
+	registrarNegocio("POST /activos", manejarCrearActivo(d.Altas))
 
 	// POST del contrato con respuestas de demostración (ejemplos.go). Cada historia de usuario
 	// registra aquí su operación real.

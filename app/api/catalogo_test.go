@@ -216,14 +216,14 @@ func TestPostDeDemostracion(t *testing.T) {
 	if err := json.Unmarshal(contrato(t), &spec); err != nil {
 		t.Fatal(err)
 	}
-	ejemplo := spec.Paths["/activos"].Post.RequestBody.Content["application/json"].Examples["panel"].Value
-	w := pedir(servidor, "POST", "/activos", string(ejemplo))
+	ejemplo := spec.Paths["/plantas"].Post.RequestBody.Content["application/json"].Examples["solar"].Value
+	w := pedir(servidor, "POST", "/plantas", string(ejemplo))
 	if w.Code != http.StatusCreated || w.Header().Get("X-Inventario-Demo") != "true" ||
-		w.Header().Get("Location") != "/activos/PL-001-PS-07" || !json.Valid(w.Body.Bytes()) {
+		w.Header().Get("Location") != "/plantas/PL-001" || !json.Valid(w.Body.Bytes()) {
 		t.Fatalf("cuerpo de ejemplo: HTTP %d %s", w.Code, w.Body)
 	}
 
-	w = pedir(servidor, "POST", "/activos", `{"id":"otro"}`)
+	w = pedir(servidor, "POST", "/plantas", `{"id":"otro"}`)
 	if cuerpo := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || cuerpo.Codigo != "SOLICITUD_INVALIDA" ||
 		w.Header().Get("X-Inventario-Demo") != "true" {
 		t.Fatalf("cuerpo distinto al ejemplo: HTTP %d %+v", w.Code, cuerpo)
