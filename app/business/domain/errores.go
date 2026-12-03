@@ -8,11 +8,12 @@ package domain
 import "errors"
 
 // Categorías de error. La capa de presentación traduce cada una a un código HTTP
-// (400, 404, 409 y 503); cualquier otro error se responde como 500 ERROR_INTERNO.
+// (400, 404, 409, 422 y 503); cualquier otro error se responde como 500 ERROR_INTERNO.
 var (
 	ErrSolicitudInvalida = errors.New("solicitud inválida")
 	ErrNoEncontrado      = errors.New("recurso no encontrado")
 	ErrDuplicado         = errors.New("recurso duplicado")
+	ErrPlantaDesconocida = errors.New("planta desconocida")
 	ErrNoDisponible      = errors.New("base de datos no disponible")
 )
 
