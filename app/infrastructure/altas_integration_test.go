@@ -52,3 +52,39 @@ func TestInsertarActivo(t *testing.T) {
 		t.Fatalf("planta inexistente: err = %v, quiero planta desconocida", err)
 	}
 }
+
+// InsertarPlanta contra PostgreSQL (HU-INV-03): guarda la planta con municipio opcional y
+// rechaza un id repetido. Se omite sin INVENTARIO_TEST_DSN.
+func TestInsertarPlanta(t *testing.T) {
+	db, ctx := abrirPrueba(t)
+	if _, err := Migrar(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	const id = "PRUEBA-PLANTA-01"
+	limpiar := func() {
+		if _, err := db.ExecContext(ctx, "DELETE FROM plantas WHERE id = $1", id); err != nil {
+			t.Errorf("limpiar %s: %v", id, err)
+		}
+	}
+	limpiar()
+	t.Cleanup(limpiar)
+
+	marca := time.Date(2026, 12, 3, 15, 0, 0, 123456000, time.UTC)
+	planta := domain.Planta{ID: id, Nombre: "Planta de prueba", Tipo: "eolica", ClienteID: "CLI-PRUEBA",
+		CapacidadInstaladaKw: 0, CreadoEn: marca}
+	altas := Altas{DB: db}
+
+	guardada, err := altas.InsertarPlanta(ctx, planta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if guardada.ID != id || guardada.Municipio != nil || !guardada.CreadoEn.Equal(marca) {
+		t.Fatalf("guardada = %+v", guardada)
+	}
+	if leida, err := (Catalogo{DB: db}).BuscarPlanta(ctx, id); err != nil || leida.Resumen.TotalActivos != 0 {
+		t.Fatalf("leída = %+v, %v", leida, err)
+	}
+	if _, err := altas.InsertarPlanta(ctx, planta); !errors.Is(err, domain.ErrDuplicado) {
+		t.Fatalf("repetida: err = %v, quiero duplicado", err)
+	}
+}

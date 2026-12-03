@@ -38,7 +38,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | Carpeta | Capa | Contenido |
 |---|---|---|
 | `app/main.go` | Arranque | Lee la configuración, conecta las capas, aplica migraciones, levanta el servidor y lo apaga en orden ante SIGTERM. |
-| `app/api/` | Presentación | `servidor.go` (rutas y dependencias), `middleware.go`, `respuestas.go` (JSON y errores), `salud.go`, `catalogo.go` (GET del catálogo y sus DTO) y `ejemplos.go` (POST de demostración). |
+| `app/api/` | Presentación | `servidor.go` (rutas y dependencias), `middleware.go`, `respuestas.go` (JSON y errores), `salud.go`, `catalogo.go` (GET del catálogo y sus DTO), `lotes.go` (consulta y actualización por lote) y `altas.go` (`POST /plantas` y `POST /activos`). |
 | `app/business/services/` | Negocio | `puertos.go` (interfaces hacia `app/infrastructure`) y los casos de uso (`salud.go`, `catalogo.go`). |
 | `app/business/workers/` | Negocio | Pool de workers del DAS. Vacío: lo implementa la HU de actualización por lotes (ver `doc.go`). |
 | `app/business/domain/` | Compartida | Errores de negocio y modelos del catálogo (`catalogo.go`: planta, activo, tipos, estados y paginación). |
@@ -62,7 +62,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | Control de admisión: 429 con `Retry-After` | `controlarAdmision` en `app/api/middleware.go`; `/health` y `/openapi.yaml` quedan fuera |
 | Trazabilidad: duración, ruta, código HTTP, request id y equipo consumidor | `registrarPeticion` (logs JSON) y `X-Request-Id` (UUID, se reutiliza si el consumidor lo envía) |
 | Errores del contrato (`codigo`, `mensaje`, `requestId`, `detalles`) | `ResponderError`: categorías de `app/business/domain` → 400, 404, 409, 503; lo demás → 500 `ERROR_INTERNO` sin exponer detalles |
-| Límite de tamaño del JSON | `TamanoMaximoCuerpo` = 64 KiB (criterio 7 de HU-INV-03) en `LeerJSON` y en los POST de demostración; `LeerJSON` además rechaza campos desconocidos |
+| Límite de tamaño del JSON | `TamanoMaximoCuerpo` = 64 KiB (criterio 7 de HU-INV-03) en `LeerJSON`, que además rechaza campos desconocidos |
 | Configuración externa | `app/core` (ver [sección 5](#5-configuración)) |
 | Consistencia del esquema | Migraciones embebidas, en orden y con bloqueo para varias réplicas |
 | Reinicio automático y límites de memoria | `docker-compose.yaml` (128 MiB API, 256 MiB PostgreSQL) |
@@ -78,12 +78,13 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `GET /plantas/{plantaId}` | Planta con el resumen de sus activos por tipo y estado |
 | `POST /activos/actualizaciones-estado` | Aplica un lote de 1 a 100 cambios de estado en PostgreSQL y devuelve un resultado por activo en el orden de la solicitud. La línea base procesa con un worker |
 | `POST /activos/consulta` | Consulta de 1 a 200 activos en una sola llamada (`WHERE id = ANY($1)`): `encontrados` en el orden pedido y `desconocidos` aparte, sin error |
-| `POST /plantas`, `POST /activos` | Demostración: si el cuerpo es el ejemplo del contrato, responden su ejemplo con `X-Inventario-Demo: true`; no modifican la base |
+| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Sin `capacidadInstaladaKw` queda en 0, porque aún no tiene activos |
+| `POST /activos` | Registra un activo en una planta existente (201 con `Location`; 409 si el id ya existe; 422 `PLANTA_DESCONOCIDA` si la planta no existe) |
 | `GET /health`, `GET /openapi.yaml` | Salud y contrato |
 
 ## 4. Cómo implementar una historia de usuario
 
-Ejemplo: `POST /activos` (registrar un activo), que hoy responde el ejemplo del contrato. Se escribe de abajo hacia arriba y cada paso tiene su prueba. El catálogo (`catalogo.go` en cada capa) sirve de modelo completo.
+Ejemplo: `POST /activos` (registrar un activo). Se escribe de abajo hacia arriba y cada paso tiene su prueba. El catálogo (`catalogo.go` en cada capa) sirve de modelo completo.
 
 1. **Esquema** (si hace falta): una migración nueva `app/infrastructure/migraciones/003_....sql`. Al arrancar se aplica sola. Numerar siempre con tres dígitos y nunca editar una migración ya fusionada (`001` y `002` crean y llenan el catálogo): los cambios van en una nueva.
 2. **Dominio**: en `app/business/domain`, los tipos y reglas que no dependen de nada externo (por ejemplo, `ActivoNuevo` y su validación). Sin etiquetas JSON ni SQL.
@@ -95,7 +96,7 @@ Ejemplo: `POST /activos` (registrar un activo), que hoy responde el ejemplo del 
    ```
 4. **Repositorio**: `app/infrastructure/activos.go` implementa la interfaz con consultas parametrizadas (`$1`, nunca concatenando texto) y pasa cada error por `traducirError`. Así `sql.ErrNoRows` llega arriba como `domain.ErrNoEncontrado` y una clave repetida como `domain.ErrDuplicado`.
 5. **Caso de uso**: `app/business/services/activos.go` recibe el puerto en su constructor (`NuevoActivos(repo RepositorioActivos)`), valida y devuelve errores de dominio: `domain.Invalido(...)`, `domain.NoEncontrado(...)` o `&domain.Error{Categoria: ..., Codigo: "PLANTA_DESCONOCIDA", ...}` si el contrato define un código propio.
-6. **Manejador**: `app/api/activos.go` lee la petición (`r.PathValue`, `LeerJSON`), llama al servicio y responde con `EscribirJSON` o `ResponderError`. Los DTO con los nombres JSON del contrato (camelCase) viven aquí y se convierten desde el dominio. Se agrega el caso de uso a `Dependencias`, la ruta en `registrarRutas` (`servidor.go`) y se quita ese POST de la lista de `ejemplos.go`.
+6. **Manejador**: `app/api/activos.go` lee la petición (`r.PathValue`, `LeerJSON`), llama al servicio y responde con `EscribirJSON` o `ResponderError`. Los DTO con los nombres JSON del contrato (camelCase) viven aquí y se convierten desde el dominio. Se agrega el caso de uso a `Dependencias` y la ruta en `registrarRutas` (`servidor.go`).
 7. **Conexión**: en `app/main.go`, `services.NuevoActivos(infrastructure.Activos{DB: db})` y se pasa en `api.Dependencias`.
 8. **Pruebas**:
    - servicio: con un doble del puerto (ver `app/business/services/catalogo_test.go`);
