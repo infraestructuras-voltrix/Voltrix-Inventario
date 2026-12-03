@@ -13,10 +13,13 @@
 # lee de Parameter Store (como desplegar.sh) o se pasa con LLAVE=ruta.
 #
 # Uso:  infra/ec2/evidencia.sh > infra/ec2/EVIDENCIA.md
-#       PILA=voltrix-inventario URL=http://inventario-voltrix.duckdns.org:7060 LLAVE=~/.ssh/cd infra/ec2/evidencia.sh
+#       PILA=voltrix-inventario DOMINIO=inventario-voltrix.duckdns.org LLAVE=~/.ssh/cd infra/ec2/evidencia.sh
+#       URL=http://3.133.178.48:7060 infra/ec2/evidencia.sh     (otra URL completa)
 set -euo pipefail
 
 pila="${PILA:-voltrix-inventario}"
+# Dominio publicado en el Directorio (DuckDNS). La pila no lo conoce: solo sabe la IP elástica.
+dominio="${DOMINIO:-inventario-voltrix.duckdns.org}"
 usuario_ssh="${USUARIO_SSH:-ubuntu}"
 equipo="equipo-1"
 
@@ -30,11 +33,12 @@ salida_pila() {
   aws cloudformation describe-stacks --stack-name "$pila" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
 }
-ip=$(salida_pila PublicIp)
 instancia=$(salida_pila InstanceId)
 llave_id=$(salida_pila LlaveId)
-# URL publicada (Directorio); por defecto, la de la pila (IP elástica y ApiPuerto).
-url="${URL:-$(salida_pila ApiUrl)}"
+ip=$(aws ec2 describe-instances --instance-ids "$instancia" \
+  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+# URL publicada (Directorio): el dominio con el ApiPuerto de la pila.
+url="${URL:-http://$dominio:$(salida_pila ApiPuerto)}"
 url="${url%/}"
 host_url=$(sed -E 's#^[a-z]+://([^:/]+).*#\1#' <<<"$url")
 puerto_api=$(sed -nE 's#^[a-z]+://[^:/]+:([0-9]+).*#\1#p' <<<"$url")
@@ -51,7 +55,7 @@ else
 fi
 
 ssh_ec2() {
-  ssh -i "$llave" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+  ssh -i "$llave" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
     -o UserKnownHostsFile="$temporal/known_hosts" "$usuario_ssh@$ip" "$@"
 }
 
@@ -98,6 +102,19 @@ desde_fuera() {
   done
 }
 
+# El dominio de la URL publicada debe resolver a la IP elástica de la instancia de la pila.
+dominio_apunta() {
+  local resuelta
+  resuelta=$(getent ahostsv4 "$host_url" | awk 'NR == 1 {print $1}')
+  echo "IP elástica de la instancia: $ip"
+  echo "$host_url resuelve a: ${resuelta:-(no resuelve)}"
+  if [[ "$resuelta" == "$ip" ]]; then
+    echo "✓ coinciden"
+  else
+    echo "✗ NO coinciden: actualizar DuckDNS (infra/README.md, sección 4)"
+  fi
+}
+
 reglas_de_entrada() {
   local grupos
   grupos=$(aws ec2 describe-instances --instance-ids "$instancia" \
@@ -121,7 +138,7 @@ seccion "Instancia" aws ec2 describe-instances --instance-ids "$instancia" \
   --query 'Reservations[0].Instances[0].{tipo:InstanceType,estado:State.Name,lanzada:LaunchTime,zona:Placement.AvailabilityZone,ipPublica:PublicIpAddress,imagen:ImageId,imdsv2:MetadataOptions.HttpTokens}' \
   --output table
 seccion "Grupo de seguridad: reglas de entrada" reglas_de_entrada
-seccion "DuckDNS apunta a la IP elástica" bash -c "echo 'IP elástica: $ip'; getent hosts '$host_url' || true"
+seccion "El dominio publicado apunta a la IP elástica" dominio_apunta
 seccion "Desde fuera de AWS" desde_fuera
 seccion "En la EC2: swap y memoria" remoto 'swapon --show; echo; free -m'
 seccion "En la EC2: contenedores (límites de memoria y reinicio)" remoto \

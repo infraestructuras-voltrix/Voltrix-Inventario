@@ -48,6 +48,7 @@ Parámetros en [`ec2/parametros.env`](ec2/parametros.env):
 | `ApiPuerto` | `7060` | Puerto público de la API, el de la URL del Directorio. El contenedor escucha en el 8080; el compose lo publica en este puerto (`API_PUERTO_HOST` del `.env`) |
 | `ApiClientCidr` | `0.0.0.0/0` | Los demás equipos consumen desde sus propias EC2 |
 | `SshClientCidr` | `0.0.0.0/0` | Los runners de GitHub no tienen IP fija; el acceso exige la llave privada |
+| `IpElasticaExistente` | vacío en una cuenta nueva | Vacío: la pila crea su IP elástica. Con un `eipalloc-…` usa esa IP ya existente (la publicada) en lugar de crear otra; ver sección 6 |
 
 **Puertos abiertos:** solo el de la API (`ApiPuerto`) y el **22**, que usa el CD para desplegar
 (solo con llave, sin contraseña). PostgreSQL (5432) **no se publica**: vive en la red interna
@@ -126,3 +127,36 @@ Comprobación (debe salir vacío):
 ```bash
 git ls-files | grep -E '(^|/)\.env$|credenciales$|kubeconfig$|\.tfstate|\.pem$'
 ```
+
+## 6. Pasar una EC2 hecha a mano a la pila sin cortar el servicio
+
+Así se pasó el 03/12/2026 la primera EC2 (creada en la consola: `m7i-flex.large` de 8 GiB, sin
+swap ni IaC) a esta plantilla, conservando la IP `3.133.178.48` que usan los equipos
+consumidores. La API estuvo sin responder 38 s en el corte y 12 s al adoptar la IP.
+
+1. **Instancia nueva en paralelo:** `infra/ec2/desplegar.sh` con `IpElasticaExistente` vacío.
+   Crea la pila con una IP temporal, carga los secretos del CD y el CD despliega la API ahí; la
+   instancia vieja sigue atendiendo. Comprobar con la IP temporal `/health`, el total de activos,
+   swap y límites (`evidencia.sh`, demo `--hu 08 --ssh`).
+2. **Corte de datos e IP** (la API vieja queda detenida mientras tanto):
+   1. guardar los logs de la API vieja (`docker compose logs --timestamps api`), evidencia de consumo;
+   2. `docker compose stop api` en la vieja, para que nadie escriba durante la copia;
+   3. `pg_dump -Fc` en la vieja → `pg_restore --clean --if-exists --no-owner` en la nueva (con su
+      API detenida); comparar los conteos por estado y arrancar la API nueva;
+   4. mover la IP: `aws ec2 associate-address --allocation-id <eipalloc>
+      --network-interface-id <InterfazRed de la pila> --allow-reassociation` (segundos).
+3. **Que la pila adopte la IP.** El manejador de `AWS::EC2::EIPAssociation` rechaza asociar una IP
+   que ya está asociada (`AlreadyExists`), aunque sea a la misma interfaz, así que:
+   1. poner el `eipalloc` en `IpElasticaExistente` de `parametros.env`;
+   2. crear el *change set* sin ejecutarlo (`aws cloudformation create-change-set …`) y revisar que
+      solo reemplace `AsociacionIpPublica` y quite `IpPublica`, sin tocar la instancia;
+   3. `aws ec2 disassociate-address` y, enseguida, `aws cloudformation execute-change-set
+      --disable-rollback` (sin *rollback*, un fallo no puede devolver la IP temporal a la
+      interfaz; si falla, se vuelve a asociar a mano con el paso 2.4);
+   4. actualizar el secreto `EC2_HOST` a la IP conservada (`gh secret set EC2_HOST`). Volver a
+      correr `desplegar.sh` también lo hace, pero relanza el CD, que recrea el contenedor de la
+      API y borra los logs de consumo desde el corte.
+4. **Vuelta atrás:** la instancia vieja solo se detiene (`aws ec2 stop-instances`), no se termina;
+   basta con devolverle la IP y arrancarla. Se termina cuando la nueva lleve unos días estable.
+
+En otra cuenta, `IpElasticaExistente` va vacío: ese `eipalloc` solo existe en la nuestra.
