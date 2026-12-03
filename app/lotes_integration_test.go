@@ -17,7 +17,7 @@ import (
 	"voltrix/inventario/app/infrastructure"
 )
 
-func abrirBDLotesPrueba(t *testing.T) (*sql.DB, context.Context) {
+func abrirBDLotesPrueba(t testing.TB) (*sql.DB, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("INVENTARIO_TEST_DSN")
 	if dsn == "" {
@@ -95,7 +95,7 @@ func TestActualizarEstadosLoteMixtoPostgres(t *testing.T) {
 
 	for _, reenvio := range []bool{false, true} {
 		resultado, err := lotes.ActualizarEstados(ctx, cambios)
-		if err != nil || len(resultado.Resultados) != len(casos) || resultado.Workers != 1 || resultado.DuracionMs < 0 {
+		if err != nil || len(resultado.Resultados) != len(casos) || resultado.Workers != 4 || resultado.DuracionMs < 0 {
 			t.Fatalf("reenvío=%v: %+v, %v", reenvio, resultado, err)
 		}
 		resumen := domain.Resumir(nil)

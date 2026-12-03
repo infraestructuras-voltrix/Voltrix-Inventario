@@ -61,6 +61,7 @@ func ejecutar() error {
 	salud := services.NuevaSalud(infrastructure.Salud{DB: db})
 	catalogo := services.NuevoCatalogo(infrastructure.Catalogo{DB: db})
 	lotes := services.NuevoLotes(infrastructure.Lotes{DB: db}, cfg.Workers)
+	altas := services.NuevasAltas(infrastructure.Altas{DB: db})
 
 	// Capa de presentación
 	contrato, err := os.ReadFile(rutaContrato)
@@ -73,6 +74,7 @@ func ejecutar() error {
 		Salud:           salud,
 		Catalogo:        catalogo,
 		Lotes:           lotes,
+		Altas:           altas,
 		Contrato:        contrato,
 		Version:         version,
 		MaxConcurrentes: cfg.AdmisionMaxConcurrentes,
