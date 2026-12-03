@@ -7,6 +7,7 @@ Sin `--ssh` o `--floci` estos pasos no se ejecutan y los criterios salen como om
 """
 
 import json
+import os
 import re
 import shlex
 import socket
@@ -153,6 +154,29 @@ def servicio_de(contenedor: str) -> str:
 # ---------------------------------------------------------------------------------------------
 # Floci (kubectl de esta terminal: source infra/floci/entorno.sh)
 # ---------------------------------------------------------------------------------------------
+def entorno_floci(raiz: Path, entorno: dict[str, str]) -> list[str]:
+    """Si la terminal no cargó infra/floci/entorno.sh (fish, otra terminal), pone en `entorno`
+    los mismos valores para que kubectl y `aws eks get-token` lleguen a Floci.
+
+    Devuelve las variables que agregó (vacío si ya estaban o si Floci nunca se creó aquí).
+    """
+    dir_floci = raiz / "infra" / "floci"
+    if entorno.get("KUBECONFIG") or not (dir_floci / "kubeconfig").is_file():
+        return []
+    valores = {
+        "KUBECONFIG": str(dir_floci / "kubeconfig"),
+        "AWS_ENDPOINT_URL": "http://localhost:4566",
+        "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_SHARED_CREDENTIALS_FILE": str(dir_floci / "credenciales"),
+        "AWS_CONFIG_FILE": os.devnull,
+        "AWS_PAGER": "",
+    }
+    agregadas = [k for k in valores if k not in entorno]
+    for k in agregadas:
+        entorno[k] = valores[k]
+    return agregadas
+
+
 @dataclass
 class Kubectl:
     namespace: str = NAMESPACE
