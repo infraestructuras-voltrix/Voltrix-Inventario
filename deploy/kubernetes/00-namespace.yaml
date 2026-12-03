@@ -1,0 +1,8 @@
+# Namespace propio de Inventario: todo el despliegue vive aquí y se quita con un solo
+# "kubectl delete namespace inventario" (infra/floci/quitar-app.sh).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inventario
+  labels:
+    app.kubernetes.io/part-of: voltrix-inventario
