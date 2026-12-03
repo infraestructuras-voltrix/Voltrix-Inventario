@@ -41,6 +41,10 @@ func BenchmarkProcesarPostgres(b *testing.B) {
 			b.Run(fmt.Sprintf("cambios=%d/workers=%d", n, w), func(b *testing.B) {
 				db.SetMaxOpenConns(w)
 				db.SetMaxIdleConns(w)
+				// Sin las filas muertas de las corridas anteriores, cada caso parte de la misma tabla.
+				if _, err := db.ExecContext(b.Context(), "VACUUM ANALYZE activos"); err != nil {
+					b.Fatal(err)
+				}
 				aplicar := infrastructure.Lotes{DB: db}.AplicarCambio
 				for b.Loop() {
 					b.StopTimer()
