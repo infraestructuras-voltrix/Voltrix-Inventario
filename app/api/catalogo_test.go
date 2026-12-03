@@ -201,18 +201,26 @@ func TestCatalogoSinBaseDatos(t *testing.T) {
 
 func TestPostDeDemostracion(t *testing.T) {
 	servidor := nuevoServidor(t, nil, nil)
-	w := pedir(servidor, "POST", "/activos/consulta", `{"ids":["PL-001-PS-07","PL-002-TB-01","PL-999-PS-01"]}`)
-	var lote struct {
-		Encontrados  []struct{ ID string }
-		Desconocidos []string
+	// docs/openapi.yaml está escrito en JSON (un subconjunto de YAML).
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				RequestBody struct {
+					Content map[string]struct {
+						Examples map[string]struct{ Value json.RawMessage }
+					}
+				}
+			}
+		}
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &lote); err != nil {
+	if err := json.Unmarshal(contrato(t), &spec); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || w.Header().Get("X-Inventario-Demo") != "true" ||
-		len(lote.Encontrados) != 2 || lote.Encontrados[0].ID != "PL-001-PS-07" ||
-		len(lote.Desconocidos) != 1 || lote.Desconocidos[0] != "PL-999-PS-01" {
-		t.Fatalf("consulta de ejemplo: HTTP %d %s", w.Code, w.Body)
+	ejemplo := spec.Paths["/activos"].Post.RequestBody.Content["application/json"].Examples["panel"].Value
+	w := pedir(servidor, "POST", "/activos", string(ejemplo))
+	if w.Code != http.StatusCreated || w.Header().Get("X-Inventario-Demo") != "true" ||
+		w.Header().Get("Location") != "/activos/PL-001-PS-07" || !json.Valid(w.Body.Bytes()) {
+		t.Fatalf("cuerpo de ejemplo: HTTP %d %s", w.Code, w.Body)
 	}
 
 	w = pedir(servidor, "POST", "/activos", `{"id":"otro"}`)
