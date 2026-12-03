@@ -71,6 +71,7 @@ func registrarRutas(mux *http.ServeMux, d Dependencias) error {
 	registrarNegocio("GET /activos", manejarListarActivos(d.Catalogo))
 	registrarNegocio("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
 
+	registrarNegocio("POST /activos/consulta", manejarConsultarLote(d.Lotes))
 	registrarNegocio("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
 
 	// POST del contrato con respuestas de demostración (ejemplos.go). Cada historia de usuario

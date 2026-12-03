@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/lib/pq"
+
 	"voltrix/inventario/app/business/domain"
 )
 
@@ -14,9 +16,28 @@ type Lotes struct {
 	DB *sql.DB
 }
 
-// BuscarActivos devuelve los activos que existen entre ids, en cualquier orden.
-func (l Lotes) BuscarActivos(_ context.Context, _ []string) ([]domain.Activo, error) {
-	return nil, errors.New("consulta de lotes no implementada")
+// Una sola consulta para todo el lote (hasta 200 ids): ids viaja como un arreglo text[]
+// parametrizado y usa el índice de la llave primaria.
+const sqlBuscarActivos = `SELECT id, planta_id, tipo, estado, capacidad_nominal_kw, fecha_instalacion, actualizado_en
+	FROM activos WHERE id = ANY($1)`
+
+// BuscarActivos devuelve los activos que existen entre ids, en cualquier orden. Los que no
+// existen no vienen: el servicio los reporta como desconocidos.
+func (l Lotes) BuscarActivos(ctx context.Context, ids []string) ([]domain.Activo, error) {
+	filas, err := l.DB.QueryContext(ctx, sqlBuscarActivos, pq.Array(ids))
+	if err != nil {
+		return nil, traducirError(err)
+	}
+	defer filas.Close()
+	activos := make([]domain.Activo, 0, len(ids))
+	for filas.Next() {
+		activo, err := leerActivo(filas)
+		if err != nil {
+			return nil, traducirError(err)
+		}
+		activos = append(activos, activo)
+	}
+	return activos, traducirError(filas.Err())
 }
 
 // AplicarCambio bloquea la fila mientras compara y guarda su estado. Así los lotes

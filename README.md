@@ -77,7 +77,8 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `GET /plantas?tipo=&clienteId=&limit=&offset=` | Página de plantas |
 | `GET /plantas/{plantaId}` | Planta con el resumen de sus activos por tipo y estado |
 | `POST /activos/actualizaciones-estado` | Aplica un lote de 1 a 100 cambios de estado en PostgreSQL y devuelve un resultado por activo en el orden de la solicitud. La línea base procesa con un worker |
-| `POST /plantas`, `POST /activos`, `POST /activos/consulta` | Demostración: si el cuerpo es el ejemplo del contrato, responden su ejemplo con `X-Inventario-Demo: true`; no modifican la base |
+| `POST /activos/consulta` | Consulta de 1 a 200 activos en una sola llamada (`WHERE id = ANY($1)`): `encontrados` en el orden pedido y `desconocidos` aparte, sin error |
+| `POST /plantas`, `POST /activos` | Demostración: si el cuerpo es el ejemplo del contrato, responden su ejemplo con `X-Inventario-Demo: true`; no modifican la base |
 | `GET /health`, `GET /openapi.yaml` | Salud y contrato |
 
 ## 4. Cómo implementar una historia de usuario
