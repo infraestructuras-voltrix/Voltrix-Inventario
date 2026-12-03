@@ -22,7 +22,7 @@ func Efectivos(configurados, cambios int) int {
 // repartir trabajo y devuelve ese error; los cambios ya aplicados quedan aplicados y el
 // consumidor puede reenviar el lote, porque la operación es idempotente.
 //
-// Hoy procesa en secuencia, con un solo worker: es la LÍNEA BASE SECUENCIAL que exige el curso.
+// También devuelve el número de workers usados. La línea base secuencial usa uno.
 //
 // TODO(T-INV-04): con workers > 1, repartir los cambios en paralelo como dice doc.go
 // (hash(id) mod workers; cada worker con su canal, en orden de llegada; resultados[i] en su
@@ -30,9 +30,9 @@ func Efectivos(configurados, cambios int) int {
 // procesarSecuencial: es la línea base del benchmark y debe ser un bucle secuencial de verdad,
 // sin goroutines ni canales. La prueba TestEquivalencia de workers_test.go debe seguir
 // pasando, también con `go test -race`.
-func Procesar(ctx context.Context, cambios []domain.Cambio, workers int, aplicar Aplicar) ([]domain.ResultadoCambio, error) {
-	_ = Efectivos(workers, len(cambios)) // el reparto en paralelo lo usará (T-INV-04)
-	return procesarSecuencial(ctx, cambios, aplicar)
+func Procesar(ctx context.Context, cambios []domain.Cambio, _ int, aplicar Aplicar) ([]domain.ResultadoCambio, int, error) {
+	resultados, err := procesarSecuencial(ctx, cambios, aplicar)
+	return resultados, 1, err
 }
 
 // procesarSecuencial aplica los cambios uno por uno, en el orden de entrada.

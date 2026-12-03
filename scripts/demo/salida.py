@@ -51,9 +51,12 @@ class Salida:
         pausar: bool,
         escribir: Callable[[str], None] = print,
         leer: Callable[[str], str] = input,
+        *,
+        json_completo: bool = False,
     ) -> None:
         self._color = color
         self._pausar = pausar
+        self._json_completo = json_completo
         self._escribir = escribir
         self._leer = leer
         self.resultados: list[Resultado] = []
@@ -127,7 +130,11 @@ class Salida:
         self.linea(f"   ◀ {self._c(f'{r.estado} {frase}', 'ok' if correcto else 'mal')}"
                    f"  {self._c(f'({r.ms:.0f} ms)', 'tenue')} {marca}")  # fmt: skip
         if r.cuerpo is not None:
-            self._bloque(r.cuerpo)
+            if self._json_completo:
+                for linea in json.dumps(r.cuerpo, ensure_ascii=False, indent=2).splitlines():
+                    self.linea(f"     {linea}")
+            else:
+                self._bloque(r.cuerpo)
         self.linea(f"   → {que_significa}")
         return correcto
 

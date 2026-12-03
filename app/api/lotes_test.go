@@ -1,0 +1,105 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"voltrix/inventario/app/business/domain"
+	"voltrix/inventario/app/business/services"
+)
+
+type lotesFalso struct {
+	mu      sync.Mutex
+	cambios []domain.Cambio
+}
+
+func (*lotesFalso) BuscarActivos(context.Context, []string) ([]domain.Activo, error) {
+	return nil, nil
+}
+
+func (f *lotesFalso) AplicarCambio(_ context.Context, cambio domain.Cambio) (domain.ResultadoCambio, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cambios = append(f.cambios, cambio)
+	if cambio.ID == "inexistente" {
+		return domain.ResultadoCambio{ID: cambio.ID, Resultado: domain.ResultadoDesconocido}, nil
+	}
+	return domain.ResultadoCambio{
+		ID: cambio.ID, Resultado: domain.ResultadoActualizado,
+		EstadoVigente: cambio.Estado, ActualizadoEn: &cambio.ActualizadoEn,
+	}, nil
+}
+
+func TestActualizarEstadosHTTP(t *testing.T) {
+	repo := &lotesFalso{}
+	h, err := Nuevo(Dependencias{Contrato: contrato(t), Lotes: services.NuevoLotes(repo, 4)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ruta = "/activos/actualizaciones-estado"
+	const valido = `{"id":"activo-1","estado":"fuera_de_servicio","actualizadoEn":"2026-11-29T09:00:00-05:00"}`
+	lote := func(items ...string) string { return `{"cambios":[` + strings.Join(items, ",") + `]}` }
+
+	elementos := make([]string, 101)
+	elementos[0] = valido
+	for i := 1; i < len(elementos); i++ {
+		elementos[i] = strings.Replace(valido, "activo-1", fmt.Sprintf("activo-%d", i+1), 1)
+	}
+	for _, caso := range []struct {
+		nombre, cuerpo, codigo string
+	}{
+		{"vacío", lote(), domain.CodigoLoteFueraDeRango},
+		{"excede máximo", lote(elementos...), domain.CodigoLoteFueraDeRango},
+		{"duplicado", lote(valido, valido), domain.CodigoIDsRepetidos},
+		{"sin zona", lote(valido, `{"id":"activo-2","estado":"operativo","actualizadoEn":"2026-11-29T14:00:00"}`), "SOLICITUD_INVALIDA"},
+		{"zona inválida", lote(strings.Replace(valido, "-05:00", "+24:00", 1)), "SOLICITUD_INVALIDA"},
+		{"fecha ausente", lote(`{"id":"activo-2","estado":"operativo"}`), "SOLICITUD_INVALIDA"},
+		{"enum", lote(strings.Replace(valido, "fuera_de_servicio", "roto", 1)), "SOLICITUD_INVALIDA"},
+		{"origen nulo", lote(strings.TrimSuffix(valido, "}") + `,"origen":null}`), "SOLICITUD_INVALIDA"},
+		{"extra en cambio", lote(strings.TrimSuffix(valido, "}") + `,"extra":true}`), "SOLICITUD_INVALIDA"},
+		{"extra en lote", strings.TrimSuffix(lote(valido), "}") + `,"extra":true}`, "SOLICITUD_INVALIDA"},
+		{"lote ausente", `{}`, "SOLICITUD_INVALIDA"},
+		{"sobrante", lote(valido) + `]`, "SOLICITUD_INVALIDA"},
+	} {
+		t.Run(caso.nombre, func(t *testing.T) {
+			r := pedir(h, http.MethodPost, ruta, caso.cuerpo)
+			cuerpo := decodificar[cuerpoError](t, r)
+			if r.Code != http.StatusBadRequest || cuerpo.Codigo != caso.codigo || len(repo.cambios) != 0 {
+				t.Fatalf("respuesta = %d %s, escrituras = %d", r.Code, r.Body, len(repo.cambios))
+			}
+		})
+	}
+
+	desconocido := strings.Replace(valido, "activo-1", "inexistente", 1)
+	r := pedir(h, http.MethodPost, ruta, lote(desconocido, valido))
+	respuesta := decodificar[resultadoLoteDTO](t, r)
+	if r.Code != http.StatusOK || r.Header().Get("X-Inventario-Demo") != "" ||
+		respuesta.Workers != 1 || respuesta.DuracionMs < 0 || len(respuesta.Resultados) != 2 ||
+		len(respuesta.Resumen) != len(domain.Resultados) || respuesta.Resumen["actualizado"] != 1 || respuesta.Resumen["desconocido"] != 1 {
+		t.Fatalf("respuesta = %d %s", r.Code, r.Body)
+	}
+	resultados := decodificar[struct {
+		Resultados []map[string]json.RawMessage
+	}](t, r).Resultados
+	if len(resultados[0]) != 2 || respuesta.Resultados[0].ID != "inexistente" ||
+		respuesta.Resultados[0].Resultado != domain.ResultadoDesconocido ||
+		respuesta.Resultados[1] != (resultadoCambioDTO{"activo-1", "actualizado", "fuera_de_servicio", "2026-11-29T14:00:00Z"}) {
+		t.Fatalf("resultados = %s", r.Body)
+	}
+	for _, cambio := range repo.cambios {
+		if cambio.Origen != domain.OrigenPorDefecto {
+			t.Fatalf("origen = %q", cambio.Origen)
+		}
+	}
+	for _, cantidad := range []int{1, 100} {
+		r := pedir(h, http.MethodPost, ruta, lote(elementos[:cantidad]...))
+		if r.Code != http.StatusOK || len(decodificar[resultadoLoteDTO](t, r).Resultados) != cantidad {
+			t.Fatalf("lote de %d: %d %s", cantidad, r.Code, r.Body)
+		}
+	}
+}

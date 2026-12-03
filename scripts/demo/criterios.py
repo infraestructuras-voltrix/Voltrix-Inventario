@@ -2,6 +2,7 @@
 
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
+    python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
     python -m scripts.demo.criterios --hu 01 --solo 3,4    # solo algunos criterios
     python -m scripts.demo.criterios --hu 02 --url http://<ip-ec2>:8080 --sin-parar-bd
 
@@ -21,6 +22,7 @@ from typing import Any
 
 import httpx
 
+from scripts.demo import estados
 from scripts.demo.configuracion import Configuracion, configuracion_de, crear_parser
 from scripts.demo.entorno import DockerLocal, Entorno
 from scripts.demo.equipos_falsos import (
@@ -443,13 +445,138 @@ def hu_02(c: Contexto) -> None:
         s.pausa()
 
 
+def hu_05(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-05 · Reportar cambios de estado en lote")
+    if not c.entorno.disponible:
+        s.comprobar("HU-INV-05", f"Se requiere PostgreSQL local: {c.entorno.motivo}", False)
+        return
+
+    try:
+        with estados.activos_de_prueba(c.entorno, [
+            "operativo", "operativo", "operativo", "operativo", "fuera_de_servicio",
+        ]) as (planta, ids):
+            _verificar_hu_05(c, planta, ids)
+    except (KeyError, RuntimeError) as error:
+        s.comprobar("HU-INV-05", f"Evidencia en PostgreSQL: {error}", False)
+
+
+def _verificar_hu_05(c: Contexto, planta: str, ids: list[str]) -> None:
+    s = c.salida
+    inicial, posterior = estados.INICIAL, estados.POSTERIOR
+    actualizar, igual, viejo, conflicto, invalido, desconocido = ids
+    cambios = [
+        estados.cambio(viejo, "fuera_de_servicio", estados.ANTERIOR),
+        estados.cambio(desconocido, "en_mantenimiento", posterior),
+        estados.cambio(actualizar, "fuera_de_servicio", posterior),
+        estados.cambio(invalido, "operativo", posterior),
+        estados.cambio(igual, "operativo", "2026-11-29T09:00:00-05:00"),
+        estados.cambio(conflicto, "en_mantenimiento", inicial, origen="mantenimiento"),
+    ]
+    esperados = [
+        "anterior", "desconocido", "actualizado", "transicion_invalida", "sin_cambios", "conflicto",
+    ]
+    antes = estados.evidencia_bd(c.entorno, s, planta, "Antes del lote")
+    if c.toca(1):
+        s.criterio(1, "Un lote válido responde 200 con resultados en el mismo orden, resumen, duración y workers.")
+    r = c.telemetria.actualizar_estados(cambios)
+    s.respuesta(r, 200, "Un lote mixto ejercita los seis resultados posibles.")
+    despues = estados.evidencia_bd(c.entorno, s, planta, "Después del lote")
+    por_id = {item.get("id"): item for item in estados.resultados(r)}
+
+    def coincide(id_: str, resultado: str, estado: str, fecha: str) -> bool:
+        item = por_id.get(id_, {})
+        return (
+            r.estado == 200 and item.get("resultado") == resultado
+            and estados.estado_coincide(item, estado, fecha)
+            and despues[id_][:2] == (estado, fecha)
+        )
+
+    def verificar(numero: int, texto: str, correcto: bool) -> None:
+        if c.toca(numero):
+            if numero != 1:
+                s.criterio(numero, texto)
+            s.comprobar(f"HU-05 · Criterio {numero}", texto, correcto)
+            s.pausa()
+
+    verificar(1, "200, orden, conteos, duracionMs y workers", estados.lote_coincide(r, cambios, esperados))
+    verificar(2, "La transición permitida queda vigente con la marca nueva", (
+        coincide(actualizar, "actualizado", "fuera_de_servicio", posterior)
+        and antes[actualizar][2] != despues[actualizar][2]
+    ))
+    verificar(3, "El mismo instante y estado da sin_cambios sin escritura", (
+        coincide(igual, "sin_cambios", "operativo", inicial) and antes[igual] == despues[igual]
+    ))
+    verificar(4, "Una marca anterior devuelve el estado y la marca vigentes", (
+        coincide(viejo, "anterior", "operativo", inicial) and antes[viejo] == despues[viejo]
+    ))
+    verificar(5, "El mismo instante con otro estado da conflicto", (
+        coincide(conflicto, "conflicto", "operativo", inicial) and antes[conflicto] == despues[conflicto]
+    ))
+    verificar(6, "Fuera de servicio a operativo da transicion_invalida", (
+        coincide(invalido, "transicion_invalida", "fuera_de_servicio", inicial)
+        and antes[invalido] == despues[invalido]
+    ))
+    verificar(7, "El desconocido omite estado y marca y el lote sigue", (
+        por_id.get(desconocido) == {"id": desconocido, "resultado": "desconocido"}
+        and len(por_id) == len(cambios) and por_id.get(actualizar, {}).get("resultado") == "actualizado"
+        and desconocido not in despues
+    ))
+
+    if c.toca(8):
+        s.criterio(8, "El reenvío es idempotente y un evento atrasado no pisa el estado vigente.")
+        reenvio = c.telemetria.actualizar_estados(cambios)
+        s.respuesta(reenvio, 200, "Se reenvían las marcas originales.")
+        repetidos = ["sin_cambios" if resultado == "actualizado" else resultado for resultado in esperados]
+        final = estados.evidencia_bd(c.entorno, s, planta, "Después del reenvío")
+        s.comprobar("HU-05 · Criterio 8", "Reenvío idempotente sin escrituras", (
+            estados.lote_coincide(reenvio, cambios, repetidos) and final == despues
+        ))
+        atrasado = [estados.cambio(actualizar, "en_mantenimiento", inicial)]
+        tardio = c.telemetria.actualizar_estados(atrasado)
+        s.respuesta(tardio, 200, "Llega un evento anterior para el activo que cambió.")
+        final = estados.evidencia_bd(c.entorno, s, planta, "Después del evento atrasado")
+        items = estados.resultados(tardio)
+        s.comprobar("HU-05 · Criterio 8", "El evento válido más reciente sigue vigente", (
+            estados.lote_coincide(tardio, atrasado, ["anterior"])
+            and estados.estado_coincide(items[0], "fuera_de_servicio", posterior)
+            and final == despues
+        ))
+        s.pausa()
+
+    if c.toca(9):
+        s.criterio(9, "Un lote inválido responde 400 con su código y no escribe nada.")
+        valido = estados.cambio(actualizar, "en_mantenimiento", "2026-11-29T14:02:00Z")
+        otro = estados.cambio(igual, "en_mantenimiento", posterior)
+        casos = [
+            ("vacío", [], "LOTE_FUERA_DE_RANGO"),
+            ("101 cambios", [valido] + [
+                {**otro, "id": f"{planta}-X-{i}"} for i in range(100)
+            ], "LOTE_FUERA_DE_RANGO"),
+            ("id repetido", [valido, valido], "IDS_REPETIDOS"),
+            ("fecha sin zona", [valido, {**otro, "actualizadoEn": posterior[:-1]}], "SOLICITUD_INVALIDA"),
+            ("estado inválido", [valido, {**otro, "estado": "roto"}], "SOLICITUD_INVALIDA"),
+            ("origen inválido", [valido, {**otro, "origen": "sensor"}], "SOLICITUD_INVALIDA"),
+            ("campo extra", [valido, {**otro, "extra": True}], "SOLICITUD_INVALIDA"),
+        ]
+        correcto = True
+        for nombre, elementos, codigo in casos:
+            r = c.telemetria.actualizar_estados(elementos)
+            http_ok = s.respuesta(r, 400, nombre)
+            guardado = estados.evidencia_bd(c.entorno, s, planta, f"Después de rechazar {nombre}")
+            correcto &= http_ok and estados.cuerpo(r).get("codigo") == codigo and guardado == despues
+        s.comprobar("HU-05 · Criterio 9", "Todos los lotes inválidos se rechazan sin escrituras", correcto)
+        s.pausa()
+
+
 # ---------------------------------------------------------------------------------------------
 # Registro de historias: para agregar una, escriba hu_NN(c) y súmela aquí.
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
+    "05": hu_05,
 }
-PENDIENTES = ("03", "04", "05", "06", "07", "08")
+PENDIENTES = ("03", "04", "06", "07", "08")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -459,6 +586,7 @@ def _parser() -> argparse.ArgumentParser:
         parents=[crear_parser(add_help=False)],
     )
     p.add_argument("--hu", required=True, help=f"Historia: {', '.join(HISTORIAS)} o todas")
+    p.add_argument("--json", action="store_true", help="Mostrar el cuerpo completo de cada respuesta")
     p.add_argument("--solo", default="", help="Solo estos criterios, separados por comas (ej. 3,4)")
     p.add_argument("--sin-parar-bd", action="store_true", help="No detener PostgreSQL (criterio del 503)")  # fmt: skip
     return p
@@ -478,6 +606,7 @@ def main(
         pausar=not config.rapido and sys.stdin.isatty(),
         escribir=escribir,
         leer=leer,
+        json_completo=args.json,
     )
     hu = args.hu.strip().lower()
     if hu.isdigit():

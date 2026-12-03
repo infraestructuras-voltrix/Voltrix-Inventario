@@ -76,13 +76,13 @@ func TestEfectivos(t *testing.T) {
 func TestEquivalencia(t *testing.T) {
 	lote := loteMixto(60)
 	base := nuevoAplicarFalso(60, 0)
-	esperado, err := Procesar(context.Background(), lote, 1, base.aplicar)
+	esperado, _, err := Procesar(context.Background(), lote, 1, base.aplicar)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, workers := range []int{2, 4, 8, 16} {
 		falso := nuevoAplicarFalso(60, 2*time.Millisecond)
-		obtenido, err := Procesar(context.Background(), lote, workers, falso.aplicar)
+		obtenido, _, err := Procesar(context.Background(), lote, workers, falso.aplicar)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestCambiosDelMismoActivoEnOrden(t *testing.T) {
 	}
 	for _, workers := range []int{1, 4} {
 		falso := nuevoAplicarFalso(3, time.Millisecond)
-		resultados, err := Procesar(context.Background(), lote, workers, falso.aplicar)
+		resultados, _, err := Procesar(context.Background(), lote, workers, falso.aplicar)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestErrorDetieneElLote(t *testing.T) {
 		return domain.ResultadoCambio{ID: c.ID, Resultado: domain.ResultadoSinCambios}, nil
 	}
 	for _, workers := range []int{1, 4} {
-		if _, err := Procesar(context.Background(), loteMixto(10), workers, falla); !errors.Is(err, errBase) {
+		if _, _, err := Procesar(context.Background(), loteMixto(10), workers, falla); !errors.Is(err, errBase) {
 			t.Errorf("%d workers: err = %v, quiero %v", workers, err, errBase)
 		}
 	}

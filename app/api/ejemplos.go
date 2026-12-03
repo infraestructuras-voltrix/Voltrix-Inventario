@@ -46,7 +46,6 @@ func registrarEjemplos(mux *http.ServeMux, contrato []byte) error {
 		{"/plantas", "solar", "creada", "/plantas/PL-001", http.StatusCreated},
 		{"/activos", "panel", "creado", "/activos/PL-001-PS-07", http.StatusCreated},
 		{"/activos/consulta", "", "", "", http.StatusOK},
-		{"/activos/actualizaciones-estado", "telemetria", "mixto", "", http.StatusOK},
 	} {
 		operacion := spec.Paths[caso.ruta].Post
 		peticion := operacion.RequestBody.Content["application/json"]
