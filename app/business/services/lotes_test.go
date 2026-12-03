@@ -102,8 +102,8 @@ func TestActualizarEstadosArmaElLote(t *testing.T) {
 	if lote.Resumen[domain.ResultadoActualizado] != 1 || lote.Resumen[domain.ResultadoDesconocido] != 1 || len(lote.Resumen) != len(domain.Resultados) {
 		t.Fatalf("resumen = %v", lote.Resumen)
 	}
-	if lote.Workers != 1 || lote.DuracionMs < 0 {
-		t.Fatalf("workers=%d duracionMs=%d (la línea base usa un worker)", lote.Workers, lote.DuracionMs)
+	if lote.Workers != 2 || lote.DuracionMs < 0 {
+		t.Fatalf("workers=%d duracionMs=%d (min(4 workers, 2 cambios))", lote.Workers, lote.DuracionMs)
 	}
 }
 
