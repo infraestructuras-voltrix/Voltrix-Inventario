@@ -55,6 +55,66 @@ func abrirBDLotesPrueba(t testing.TB) (*sql.DB, context.Context) {
 	return db, ctx
 }
 
+func TestActualizarEstadosConcurrentesMismoActivoPostgres(t *testing.T) {
+	db, ctx := abrirBDLotesPrueba(t)
+	if _, err := infrastructure.Migrar(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "HU06-1"
+	inicial := time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC)
+	marca := inicial.Add(time.Second)
+	if _, err := db.ExecContext(ctx, `INSERT INTO activos
+		(id, planta_id, tipo, estado, capacidad_nominal_kw, actualizado_en)
+		VALUES ($1, 'PL-001', 'panel_solar', 'operativo', 1, $2)`, id, inicial); err != nil {
+		t.Fatal(err)
+	}
+
+	lotes := services.NuevoLotes(infrastructure.Lotes{DB: db}, 4)
+	type respuesta struct {
+		lote domain.ResultadoLote
+		err  error
+	}
+	inicio := make(chan struct{})
+	respuestas := make(chan respuesta, 2)
+	for _, estado := range []string{"en_mantenimiento", "fuera_de_servicio"} {
+		go func() {
+			<-inicio
+			lote, err := lotes.ActualizarEstados(ctx, []domain.Cambio{
+				{ID: id, Estado: estado, ActualizadoEn: marca},
+			})
+			respuestas <- respuesta{lote: lote, err: err}
+		}()
+	}
+	close(inicio)
+	primera, segunda := <-respuestas, <-respuestas
+
+	var estadoBD string
+	var marcaBD time.Time
+	if err := db.QueryRowContext(ctx, "SELECT estado, actualizado_en FROM activos WHERE id = $1", id).
+		Scan(&estadoBD, &marcaBD); err != nil {
+		t.Fatal(err)
+	}
+	if !marcaBD.Equal(marca) {
+		t.Fatalf("marca persistida = %v, quiero %v", marcaBD, marca)
+	}
+
+	conteo := map[string]int{}
+	for _, r := range []respuesta{primera, segunda} {
+		if r.err != nil || len(r.lote.Resultados) != 1 {
+			t.Fatalf("respuesta del lote: %+v, error: %v", r.lote, r.err)
+		}
+		got := r.lote.Resultados[0]
+		if got.ID != id || got.EstadoVigente != estadoBD || got.ActualizadoEn == nil || !got.ActualizadoEn.Equal(marca) {
+			t.Fatalf("resultado incompatible con el activo persistido: %+v", got)
+		}
+		conteo[got.Resultado]++
+	}
+	if conteo[domain.ResultadoActualizado] != 1 || conteo[domain.ResultadoConflicto] != 1 {
+		t.Fatalf("resultados = %v, quiero un actualizado y un conflicto", conteo)
+	}
+}
+
 func TestActualizarEstadosLoteMixtoPostgres(t *testing.T) {
 	db, ctx := abrirBDLotesPrueba(t)
 	if _, err := infrastructure.Migrar(ctx, db); err != nil {
