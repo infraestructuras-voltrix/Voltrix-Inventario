@@ -15,6 +15,13 @@ crea la red, el IAM y el clúster.
 ## Uso
 
 ```bash
+infra/floci/recrear.sh              # todo en un comando: crear.sh + desplegar-app.sh + comprobación
+infra/floci/recrear.sh --limpio     # igual, pero antes borra todo (destruir.sh --todo)
+```
+
+Paso a paso:
+
+```bash
 infra/floci/crear.sh                # Floci + IaC + kubeconfig, y muestra los nodos (≈ 1–2 min)
 source infra/floci/entorno.sh       # deja AWS CLI y kubectl apuntando a Floci en esta terminal
 kubectl get nodes

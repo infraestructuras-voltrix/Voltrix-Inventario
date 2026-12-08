@@ -19,7 +19,7 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
 | 4 | Fila del Directorio actualizada el mismo día | ☐ revisar la hoja | Contrato publicado ✓ (abajo) |
 | 5 | 2/2 réplicas Ready, Service, ConfigMap, Secret | ✓ 03/12/2026: 2/2 Ready, 2 endpoints, `envFrom` del ConfigMap `inventario-config` y del Secret `inventario-db` | Demo (abajo) + [`floci/EVIDENCIA.md`](floci/EVIDENCIA.md) |
 | 6 | Escritura por una réplica y lectura por la otra; borrado de un pod | ✓ 03/12/2026: A escribe y B lee (y al revés); al borrar un pod, 60/60 peticiones con 200 por el Service y el pod se recrea | Demo (abajo) |
-| 7 | README de `infra/` reproducible y sin secretos en git | ◐ README ✓ y ningún secreto versionado ✓; falta que otra persona lo siga de punta a punta | [README](README.md) |
+| 7 | README de `infra/` reproducible y sin secretos en git | ◐ README con la recreación en limpio ✓ (Floci en un comando con `recrear.sh`, EC2 en otra cuenta con `desplegar.sh --sin-cd`), Floci recreado desde cero ✓, ningún secreto versionado ni en el historial ✓; falta que otra persona lo siga de punta a punta | [README, sección 2](README.md#2-recreación-en-limpio) + revisión de secretos (abajo) |
 
 ## Decisiones
 
@@ -29,14 +29,110 @@ modo que el docente puede repetirla con el mismo comando ([README](README.md)).
   estados que habían cambiado los consumidores) y la pila adoptó la IP elástica publicada
   (`IpElasticaExistente`), así que la URL y la IP no cambiaron para nadie. La API estuvo sin
   responder 38 s + 12 s. La instancia vieja quedó detenida (no terminada) para poder volver
-  atrás. Procedimiento: [README, sección 6](README.md#6-pasar-una-ec2-hecha-a-mano-a-la-pila-sin-cortar-el-servicio).
+  atrás. Procedimiento: [README, sección 7](README.md#7-pasar-una-ec2-hecha-a-mano-a-la-pila-sin-cortar-el-servicio).
 - **Puerto de la API en EC2: 7060.** Es el de la URL publicada en el Directorio
   (`http://inventario-voltrix.duckdns.org:7060`). Antes estaba fijado a mano en la instancia y
   la plantilla decía 8080; ahora es el parámetro `ApiPuerto` de
   [`ec2/parametros.env`](ec2/parametros.env), así que el IaC reproduce lo que está desplegado.
+- **Recrear la EC2 en otra cuenta sin tocar el CD (`--sin-cd`).** El modo normal de
+  `desplegar.sh` carga los secretos del CD en el repositorio: si un tercero lo corriera con su
+  cuenta, el siguiente merge a `main` desplegaría en su EC2. Con `--sin-cd` no usa GitHub: copia
+  el compose por SSH y levanta la imagen fijada en `deploy/kubernetes/30-api.yaml`, la misma que
+  usa Floci. La IP publicada (`IpElasticaExistente`) solo existe en nuestra cuenta: el script la
+  ignora si AWS responde `InvalidAllocationID.NotFound` y se detiene ante cualquier otro error,
+  para que un fallo de permisos nunca haga que la pila del equipo suelte la IP publicada.
 - **Puerto 22 abierto:** lo usa el CD (GitHub Actions) para desplegar y solo entra con la llave
   privada. PostgreSQL no se publica. Pendiente de confirmar con el docente; si exige «solo el
   puerto de la API», el CD pasa a SSM Session Manager en la entrega final.
+
+## Recreación en limpio de Floci · 03/12/2026
+
+Siguiendo la [sección 2 del README](README.md#2-recreación-en-limpio) en una máquina del equipo,
+con Floci borrado antes (`--limpio`: clúster, IAM, VPC, Floci y sus volúmenes):
+
+```text
+$ infra/floci/recrear.sh --limpio
+==> Borrando la instalación anterior (destruir.sh --todo)
+==> Levantando Floci en http://localhost:4566
+==> Aplicando la IaC (Terraform hashicorp/terraform:1.17.1)
+Error: creating EKS Cluster (voltrix-inventario): ... 409 ... ResourceInUseException   ← el 409 conocido de Floci
+==> El clúster ya existe en Floci; importándolo al estado de Terraform                ← crear.sh lo resuelve solo
+...
+==> Comprobando el despliegue
+API: 2/2 réplicas Ready
+Service inventario: 2 endpoints listos
+/health por el Service: {"estado":"disponible","baseDatos":"ok","version":"47cf254d4005f69a5c7991b95164374d6d218c92","tiempoActivoSeg":2}
+
+Listo en 179 s (clúster 145 s, aplicación 32 s).
+
+$ python -m scripts.demo.criterios --hu 08 --floci --solo 5,6,7 --rapido --sin-color
+  ✓ HU-08 · Criterio 5: Deployment inventario: 2/2 réplicas Ready (se esperaban 2/2)
+  ✓ HU-08 · Criterio 5: Service inventario con 2 endpoints listos (se esperaban 2)
+  ✓ HU-08 · Criterio 5: la configuración llega por el ConfigMap inventario-config
+  ✓ HU-08 · Criterio 5: la contraseña llega por el Secret inventario-db
+  ✓ HU-08 · Criterio 5: el ConfigMap y el Secret existen en el namespace
+  ✓ HU-08 · Criterio 6: POST por A → 200 actualizado (en_mantenimiento, 2026-12-03T23:08:10Z)
+  ✓ HU-08 · Criterio 6: la réplica B ve lo que escribió A: en_mantenimiento
+  ✓ HU-08 · Criterio 6: POST por B → 200 actualizado (operativo, 2026-12-03T23:08:11Z)
+  ✓ HU-08 · Criterio 6: la réplica A ve lo que escribió B: operativo
+  ✓ HU-08 · Criterio 6: el Service siguió respondiendo: 60/60 con 200
+  ✓ HU-08 · Criterio 6: el pod se recreó: 2 réplicas Ready y inventario-76694669f7-klpzm ya no está
+  ✓ HU-08 · Criterio 7: existe infra/README.md
+  ✓ HU-08 · Criterio 7: el README trae la recreación en limpio: Floci con recrear.sh y EC2 con desplegar.sh --sin-cd
+  ✓ HU-08 · Criterio 7: scripts de recreación ejecutables: infra/floci/recrear.sh, infra/ec2/desplegar.sh
+  ✓ HU-08 · Criterio 7: ningún secreto versionado
+  ○ HU-08 · Criterio 7: otra persona siguió el README de punta a punta (omitido: se comprueba a mano)
+  Todo salió como se esperaba (15 comprobaciones, 1 omitidas)
+```
+
+Persistencia al borrar el pod de PostgreSQL: el activo conserva la marca que dejó la demo
+(`23:08:11Z`), así que los datos vienen del PVC `data-postgres-0` y no de una semilla nueva:
+
+```text
+antes:   {"id":"PL-001-PS-07",...,"estado":"operativo",...,"actualizadoEn":"2026-12-03T23:08:11Z"}
+$ kubectl delete pod postgres-0 -n inventario && kubectl rollout status statefulset/postgres -n inventario
+health:  {"estado":"disponible","baseDatos":"ok",...,"tiempoActivoSeg":90}     ← la API no se reinició
+después: {"id":"PL-001-PS-07",...,"estado":"operativo",...,"actualizadoEn":"2026-12-03T23:08:11Z"}
+```
+
+En el ensayo apareció un fallo de la guía, ya corregido: `source infra/floci/entorno.sh` no
+funcionaba en zsh (el shell por defecto de macOS), porque `BASH_SOURCE` no existe ahí y
+`kubectl` quedaba sin el kubeconfig del clúster. Ahora `entorno.sh` funciona con bash y con zsh.
+
+La EC2 con `--sin-cd` se probó con la AWS CLI y SSH simulados: otra cuenta (la IP publicada no
+existe → la pila crea la suya), la cuenta del equipo (conserva el `eipalloc`), un error de
+permisos al consultar la IP (se detiene sin tocar la pila) y un tag inexistente en GHCR (falla
+antes de crear nada). Falta la corrida real en otra cuenta (prueba en limpio por otra persona).
+
+## `desplegar.sh` modificado, en la cuenta del equipo · 03/12/2026
+
+Solo la vista previa, sin ejecutar (correrlo entero relanzaría el CD y borraría los logs de
+consumo). El cambio no toca la pila de producción:
+
+```text
+$ aws cloudformation deploy ... --no-execute-changeset     # mismos parámetros que calcula desplegar.sh
+    InstanceType=t3.micro
+    ApiPuerto=7060
+    ApiClientCidr=0.0.0.0/0
+    SshClientCidr=0.0.0.0/0
+    IpElasticaExistente=eipalloc-07bca7881368ccaaa          ← existe en la cuenta: se conserva la IP publicada
+    VpcId=vpc-0185dd8e26eed024e
+    PublicSubnet=subnet-051bf596a4d2e1186
+No changes to deploy. Stack voltrix-inventario is up to date
+```
+
+## Revisión de secretos · 03/12/2026
+
+| Comprobación | Resultado |
+|---|---|
+| `git ls-files \| grep -E '(^\|/)\.env$\|credenciales$\|kubeconfig$\|\.tfstate\|\.pem$'` | vacío |
+| Los mismos nombres en **todo el historial** (`git log --all --diff-filter=A --name-only`) | vacío: nunca se versionaron |
+| `git grep -n -I -i -E '(password\|passwd\|contrase(n\|ñ)a\|secret\|AKIA[0-9A-Z]{16}\|BEGIN [A-Z ]*PRIVATE KEY\|aws_secret_access_key)\s*[:=]\s*\S'` | 11 coincidencias, ningún valor real: referencias (`${{ secrets.GITHUB_TOKEN }}`, `${POSTGRES_PASSWORD:?…}`), generación aleatoria (`openssl rand`, `/dev/urandom`), plantillas (`<contraseña>` en `secret.example.yaml`), la longitud del Secret en la evidencia, el par público `test`/`test` de Floci y el PostgreSQL desechable `bench` del benchmark |
+| Contenido con forma de secreto en todo el historial (`AKIA…`, `-----BEGIN … PRIVATE KEY`, `ghp_…`, `github_pat_…`) | 0 coincidencias |
+| `.gitignore` | `.env`, `*.pem`, `*.tfstate*` en la raíz (agregados `*.pem` y `*.tfstate*`, que antes solo se ignoraban dentro de `infra/floci/`); `kubeconfig`, `credenciales` y el estado de Terraform en `infra/floci/.gitignore` |
+| Semgrep `p/secrets` | corre en cada PR a `develop` ([`ci.yml`](../.github/workflows/ci.yml), job *seguridad*) y bloquea el merge si encuentra algo |
+
+Dónde vive cada secreto: [README, sección 6](README.md#6-dónde-vive-cada-secreto-ninguno-está-en-git).
 
 ## Floci · 03/12/2026
 

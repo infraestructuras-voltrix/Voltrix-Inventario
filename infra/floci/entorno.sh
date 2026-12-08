@@ -1,5 +1,9 @@
+# shellcheck shell=bash
 # Variables comunes para trabajar contra Floci. Úsese con: source infra/floci/entorno.sh
-DIR_FLOCI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Funciona con bash y con zsh (el shell por defecto de macOS): en zsh, BASH_SOURCE no existe y la
+# ruta de este archivo sale de ${(%):-%x}.
+# shellcheck disable=SC2296
+DIR_FLOCI="$(cd "$(dirname "${BASH_SOURCE[0]:-${(%):-%x}}")" && pwd)"
 
 export AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-http://localhost:4566}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-east-1}"

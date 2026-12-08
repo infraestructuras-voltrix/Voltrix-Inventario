@@ -807,7 +807,7 @@ def hu_08(c: Contexto) -> None:
             s.comprobar(e, f"{host}:{puerto} (API) acepta conexiones", infra.puerto_abierto(host, puerto))  # fmt: skip
             s.comprobar(e, f"{host}:5432 (PostgreSQL) NO acepta conexiones desde fuera", not infra.puerto_abierto(host, 5432))  # fmt: skip
             s.nota(f"El 22 {'está abierto' if infra.puerto_abierto(host, 22) else 'está cerrado'}: "
-                   "es el SSH del CD y solo entra con la llave (ver infra/README.md, decisión H1).")  # fmt: skip
+                   "es el SSH del CD y solo entra con la llave (ver infra/README.md, sección 3).")  # fmt: skip
         if c.ssh is not None:
             memoria = _ssh(c, e, "swap y memoria", c.ssh.cmd_memoria)
             if memoria is not None:
@@ -923,7 +923,14 @@ def hu_08(c: Contexto) -> None:
                    "infra/, entonces recrea EC2 y Floci solo desde IaC, sin pasos manuales y sin "
                    "secretos en el repositorio.")  # fmt: skip
         raiz = Path.cwd()
-        s.comprobar(e, "existe infra/README.md", (raiz / "infra" / "README.md").is_file())
+        guia = raiz / "infra" / "README.md"
+        s.comprobar(e, "existe infra/README.md", guia.is_file())
+        texto = guia.read_text(encoding="utf-8") if guia.is_file() else ""
+        s.comprobar(e, "el README trae la recreación en limpio: Floci con recrear.sh y EC2 con desplegar.sh --sin-cd",
+                    "Recreación en limpio" in texto and "recrear.sh" in texto and "--sin-cd" in texto)  # fmt: skip
+        scripts = ["infra/floci/recrear.sh", "infra/ec2/desplegar.sh"]
+        faltan = [a for a in scripts if not os.access(raiz / a, os.X_OK)]
+        s.comprobar(e, "scripts de recreación ejecutables: " + ", ".join(scripts) + (f" (faltan: {', '.join(faltan)})" if faltan else ""), not faltan)  # fmt: skip
         s.comando("git ls-files | grep -E '(^|/)\\.env$|credenciales$|kubeconfig$|\\.tfstate|\\.pem$'", "Secretos versionados (debe salir vacío)")  # fmt: skip
         secretos = infra.archivos_secretos_en_git(raiz)
         if secretos is None:
@@ -1061,6 +1068,12 @@ def main(
         salida.linea(f"✗ --solo espera números separados por comas (recibió {args.solo!r}).")
         return SIN_EJECUTAR
     solo = {int(x) for x in args.solo.split(",") if x.strip().isdigit()}
+    if args.floci:
+        # Sin `source infra/floci/entorno.sh` (por ejemplo en fish), kubectl no sabe llegar a Floci.
+        agregadas = infra.entorno_floci(Path.cwd(), os.environ)  # type: ignore[arg-type]
+        if agregadas:
+            salida.nota("Entorno de Floci cargado por la demo (como infra/floci/entorno.sh): "
+                        + ", ".join(agregadas))  # fmt: skip
     with ExitStack() as pila:
         # --floci sin --url ni DEMO_URL: la API es la de Floci, por kubectl proxy hacia el Service
         # (como infra/floci/abrir-api.sh), abierto solo mientras dura la demo.

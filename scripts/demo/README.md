@@ -80,7 +80,9 @@ leen datos (`swapon`, `free`, `docker inspect`, `docker stats`, `ss`). En Floci,
 escribe el estado de `PL-001-PS-07` por una réplica, lo lee por la otra y lo deja como estaba, y
 borra un pod de la API para ver que se recrea (`--sin-borrar-pod` para saltarlo). Sin `--ssh` o
 `--floci`, esas comprobaciones salen como omitidas. Con `--floci` y sin `--url` ni `DEMO_URL`,
-la demo abre su propio `kubectl proxy` hacia el Service de Floci y lo usa como URL de la API.
+la demo abre su propio `kubectl proxy` hacia el Service de Floci y lo usa como URL de la API. Si la
+terminal no cargó `infra/floci/entorno.sh` (en fish no se puede: es de bash), la demo pone esas
+mismas variables (`KUBECONFIG`, `AWS_ENDPOINT_URL`, credenciales de Floci) para sus `kubectl`.
 
 Códigos de salida: `0` si todo sale ✓, `1` si alguna comprobación da ✗ y `2` si no se pudo
 ejecutar (la API no responde o se pidió una historia aún no implementada).
