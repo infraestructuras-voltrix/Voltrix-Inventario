@@ -51,7 +51,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `infra/floci/` | IaC | Clúster EKS emulado en Floci con Terraform (red, IAM de mínimo privilegio y clúster): `recrear.sh` (todo en un comando), `crear.sh`, `destruir.sh`, `desplegar-app.sh`, `abrir-api.sh` y `quitar-app.sh` (la API en el clúster) y `evidencia.sh` (ver [infra/floci/README.md](infra/floci/README.md)). S3 no aplica: Inventario no guarda archivos. |
 | `deploy/kubernetes/` | Despliegue | Manifiestos de Kubernetes equivalentes a `docker-compose.yaml`: API con 2 réplicas, PostgreSQL con PVC, ConfigMap y ejemplo del Secret. Los aplica `infra/floci/desplegar-app.sh`. |
 | `scripts/demo/` | Demos | Pruebas demo por criterios de aceptación (`python -m scripts.demo.criterios --hu NN`) y por escenas de integración (`python -m scripts.demo`). Ver [scripts/demo/README.md](scripts/demo/README.md). |
-| `.github/workflows/` | CI/CD | CI (linter y Semgrep) y CD (GHCR y EC2). |
+| `.github/workflows/` | CI/CD | CI (linter, Semgrep y pruebas) y CD (GHCR y EC2). |
 
 ## 3. Qué ya está listo
 
@@ -150,10 +150,11 @@ Cada integrante trabaja en su rama, abre un PR hacia `develop` (lo revisa el CI)
 
 ## 8. CI/CD y despliegue
 
-**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop`:
+**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop` o `main`:
 
 1. Linter: `golangci-lint` con la configuración de `.golangci.yml` (errcheck, govet, staticcheck, ineffassign, unused, formato `gofmt` y reglas de capas con `depguard`).
 2. Seguridad: Semgrep con las reglas OWASP Top 10, Go, secretos, Dockerfile, Compose y GitHub Actions.
+3. **Pruebas Go (race y PostgreSQL)** ejecuta `go test -race ./...`, incluidas las pruebas unitarias y de integración y la prueba de concurrencia de HU-INV-06. Las pruebas de integración usan `INVENTARIO_TEST_DSN` para conectarse al servicio temporal `postgres:16-alpine` con credenciales de prueba. El job falla si una prueba falla o se detecta una carrera. No requiere secretos ni ejecuta benchmarks.
 
 **Despliegue continuo** (`.github/workflows/cd.yml`), en cada push a `main` (al fusionar `develop`) o a mano desde *Actions → CD → Run workflow*: se publica la imagen en GHCR (`ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:<commit>` y `:latest`), que es **pública**: la EC2 y el clúster de Floci la descargan sin `docker login` ni secretos de registro. Luego se copia `docker-compose.yaml` a la EC2 por SSH, se reinician los contenedores y se verifica `/health`, que reporta el commit desplegado en `version`. Si la versión nueva no responde, el pipeline vuelve a la imagen que estaba corriendo y el job falla. Los cambios de esquema deben admitir la versión anterior de la API.
 
