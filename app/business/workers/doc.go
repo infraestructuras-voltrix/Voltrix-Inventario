@@ -8,8 +8,9 @@
 //     cambios de un mismo activo van al mismo worker y se aplican en orden de llegada.
 //   - Cada worker escribe el resultado en la posición original del cambio, de modo que la
 //     respuesta sale en el orden de entrada sin ordenar al final.
-//   - La versión secuencial de referencia es el mismo código con un solo worker; el benchmark
-//     (go test -bench) compara ambas sobre el mismo lote.
+//   - La versión secuencial de referencia se elige con un solo worker (WORKERS=1) y es un
+//     bucle simple, sin goroutines (procesarSecuencial); el benchmark compara ambas sobre el
+//     mismo lote.
 //
 // Este paquete no conoce HTTP ni SQL: recibe la función que aplica un cambio (provista por
 // app/business/services, que a su vez usa app/infrastructure).
