@@ -33,12 +33,15 @@ class ClienteApi:
         cuerpo: dict[str, Any] | None = None,
         *,
         request_id: str | None = None,
+        contenido_crudo: str | None = None,
     ) -> Respuesta:
         cabeceras = {"X-Equipo-Consumidor": equipo} if equipo else {}
         if request_id is not None:
             cabeceras["X-Request-Id"] = request_id
         inicio = time.monotonic()
-        r = self._http.request(metodo, ruta, json=cuerpo, headers=cabeceras)
+        if contenido_crudo is not None:
+            cabeceras["Content-Type"] = "application/json"
+        r = self._http.request(metodo, ruta, json=cuerpo, content=contenido_crudo, headers=cabeceras)
         ms = (time.monotonic() - inicio) * 1000
         try:
             contenido: Any = r.json()

@@ -20,6 +20,7 @@ docker compose up -d --build --wait
 python -m scripts.demo                          # guion por escenas con los equipos falsos
 python -m scripts.demo.criterios --hu 01        # HU-INV-01: plantas
 python -m scripts.demo.criterios --hu 02        # HU-INV-02: activos
+python -m scripts.demo.criterios --hu 03        # HU-INV-03: altas de plantas y activos
 python -m scripts.demo.criterios --hu 05        # HU-INV-05: cambios de estado en lote
 python -m scripts.demo.criterios --hu 07        # HU-INV-07: sobrecarga, recuperación y logs
 python -m scripts.demo.criterios --hu 08 --url … # HU-INV-08: EC2 y Floci (ver abajo)
@@ -31,6 +32,9 @@ lee los registros de la API y, en el criterio del 503, detiene `db` y la vuelve 
 terminar. Use `--sin-parar-bd` para saltarse ese criterio. Si el compose usa otro proyecto u
 otros archivos, indíquelos con `--compose-proyecto NOMBRE` y `--compose-archivo RUTA` (se puede
 repetir, por ejemplo para un override de puertos).
+
+Ejecute la HU-INV-03 sobre una base de pruebas. Las altas quedan guardadas con el prefijo único
+`DEMO-03-` que se muestra al final de cada corrida.
 
 La HU-INV-05 y la escena «Telemetría reporta fallas» crean su propia planta y sus propios activos
 para cada ejecución. Muestran el estado y la versión de las filas en PostgreSQL antes del lote,

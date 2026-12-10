@@ -17,7 +17,7 @@ func BenchmarkProcesar(b *testing.B) {
 		time.Sleep(latencia)
 		return domain.ResultadoCambio{ID: c.ID, Resultado: domain.ResultadoActualizado}, nil
 	}
-	for _, n := range []int{1000, 10000} {
+	for _, n := range []int{1000, 10000, 50000} {
 		lote := make([]domain.Cambio, n)
 		for i := range lote {
 			lote[i] = domain.Cambio{ID: fmt.Sprintf("PL-001-PS-%05d", i), Estado: "en_mantenimiento"}
