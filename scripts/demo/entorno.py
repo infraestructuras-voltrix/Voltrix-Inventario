@@ -53,6 +53,10 @@ class Entorno(BaseDeDatos, Protocol):
 
     def registros(self) -> str: ...
 
+    def registros_bd(self, desde: str) -> str:
+        """Logs de PostgreSQL desde un instante RFC 3339 (`docker compose logs --since`)."""
+        ...
+
     def identidad_api(self) -> str: ...
 
     def parar_bd(self) -> bool: ...
@@ -132,6 +136,10 @@ class DockerLocal:
 
     def registros(self) -> str:
         r = self._compose("logs", "--no-color", "--tail", "2000", self._servicio)
+        return r.stdout + r.stderr
+
+    def registros_bd(self, desde: str) -> str:
+        r = self._compose("logs", "--no-color", "--since", desde, self._base)
         return r.stdout + r.stderr
 
     def identidad_api(self) -> str:

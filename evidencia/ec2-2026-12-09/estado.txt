@@ -1,0 +1,19 @@
+fecha: 2026-12-10T01:55:33+00:00
+host: ip-172-31-12-165
+{"estado":"disponible","baseDatos":"ok","version":"41223cc544b826c1a8d63739af032bf3c1377316","tiempoActivoSeg":100255}
+
+--- docker compose ps
+NAME                       IMAGE                                                                                              COMMAND                  SERVICE   CREATED        STATUS                  PORTS
+voltrix-inventario-api-1   ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:41223cc544b826c1a8d63739af032bf3c1377316   "/app/inventario"        api       28 hours ago   Up 28 hours (healthy)   0.0.0.0:7060->8080/tcp, [::]:7060->8080/tcp
+voltrix-inventario-db-1    postgres:16-alpine                                                                                 "docker-entrypoint.s…"   db        6 days ago     Up 6 days (healthy)     5432/tcp
+--- docker stats
+CONTAINER ID   NAME                       CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O         PIDS
+d34e968bd104   voltrix-inventario-api-1   0.00%     7.586MiB / 128MiB   5.93%     1.24MB / 2.04MB   7.29MB / 410kB    8
+7aa9055033a9   voltrix-inventario-db-1    0.00%     18.14MiB / 256MiB   7.08%     7.96MB / 6.74MB   21.8MB / 65.1MB   7
+--- free -m
+               total        used        free      shared  buff/cache   available
+Mem:             909         435          64           7         547         474
+Swap:           1023          69         954
+--- imagen
+CONTAINER                  REPOSITORY                                                TAG                                        PLATFORM            IMAGE ID            SIZE                CREATED
+voltrix-inventario-api-1   ghcr.io/infraestructuras-voltrix/voltrix-inventario-api   41223cc544b826c1a8d63739af032bf3c1377316   linux/amd64         175ee5c21b2e        7.18MB              28 hours ago
