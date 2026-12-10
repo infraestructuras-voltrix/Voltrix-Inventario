@@ -2,6 +2,7 @@
 
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
+    python -m scripts.demo.criterios --hu 04               # HU-INV-04: consulta por lote
     python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
     python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
     python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
@@ -155,7 +156,7 @@ def _comprobar_error(c: Contexto, escena: str, r: Respuesta, codigo: str, que: s
         and bool(cuerpo.get("requestId"))
         and cuerpo.get("requestId") == cabecera
     )
-    c.salida.comprobar(escena, f"{que} → {r.estado} {codigo} con mensaje y requestId", completo and r.estado == {"SOLICITUD_INVALIDA": 400, "NO_ENCONTRADO": 404, "NO_DISPONIBLE": 503}[codigo])  # fmt: skip
+    c.salida.comprobar(escena, f"{que} → {r.estado} {codigo} con mensaje y requestId", completo and r.estado == {"SOLICITUD_INVALIDA": 400, "LOTE_FUERA_DE_RANGO": 400, "IDS_REPETIDOS": 400, "NO_ENCONTRADO": 404, "NO_DISPONIBLE": 503}[codigo])  # fmt: skip
 
 
 def _pagina_por_defecto(c: Contexto, escena: str, r: Respuesta, total: int) -> None:
@@ -458,6 +459,271 @@ def hu_02(c: Contexto) -> None:
                   "Dado que PostgreSQL no está disponible, cuando se consulta GET /activos o "
                   "GET /activos/{id}, entonces responde 503 NO_DISPONIBLE.",
                   [(rep, "/activos"), (tel, "/activos/PL-001-PS-07")])  # fmt: skip
+        s.pausa()
+
+
+# ---------------------------------------------------------------------------------------------
+# HU-INV-04 · Validar un lote de activos en una sola llamada
+# ---------------------------------------------------------------------------------------------
+RUTA_CONSULTA = "/activos/consulta"
+MAX_IDS_CONSULTA = 200  # domain.MaxIDsConsulta
+# Línea de log de PostgreSQL (log_line_prefix por defecto «%m [%p] »): fecha, hora y zona.
+_INICIO_LOG_PG = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
+def _resumir_ids(cuerpo: Any) -> Any:
+    """Para mostrar: un lote largo se resume en cantidad, primero y último."""
+    ids = cuerpo.get("ids") if isinstance(cuerpo, dict) else None
+    if isinstance(ids, list) and len(ids) > 12:
+        return {**cuerpo, "ids": f"[{len(ids)} ids: {ids[0]}, {ids[1]} … {ids[-1]}]"}
+    return cuerpo
+
+
+def _curl_lote(c: Contexto, quien: EquipoFalso, cuerpo: Any) -> None:
+    datos = json.dumps(_resumir_ids(cuerpo), ensure_ascii=False)
+    c.salida.comando(
+        f'curl -s -X POST "$DEMO_URL{RUTA_CONSULTA}" \\\n  -H "X-Equipo-Consumidor: {quien.codigo}" '
+        f"\\\n  -H 'Content-Type: application/json' -d '{datos}'",
+        "curl equivalente",
+    )
+
+
+def _pedir_lote(
+    c: Contexto, quien: EquipoFalso, cuerpo: Any, esperado: int, significado: str
+) -> tuple[Respuesta, bool]:
+    """POST /activos/consulta con el curl equivalente; un lote largo se muestra resumido."""
+    _curl_lote(c, quien, cuerpo)
+    c.salida.solicitud(quien.etiqueta, "POST", RUTA_CONSULTA, _resumir_ids(cuerpo))
+    r = c.api.enviar("POST", RUTA_CONSULTA, quien.codigo, cuerpo)
+    return r, c.salida.respuesta(r, esperado, significado)
+
+
+def _encontrados(r: Respuesta) -> list[str]:
+    lista = _cuerpo(r).get("encontrados")
+    return [str(a.get("id")) for a in lista] if isinstance(lista, list) else []
+
+
+def _desconocidos(r: Respuesta) -> list[str]:
+    lista = _cuerpo(r).get("desconocidos")
+    return [str(x) for x in lista] if isinstance(lista, list) else []
+
+
+def _ids_existentes(c: Contexto, cuantos: int) -> list[str]:
+    """Ids reales del catálogo (sin mostrar la petición), en un orden distinto al de la BD."""
+    r = c.api.enviar("GET", f"/activos?limit={cuantos}", "equipo-1")
+    ids = _ids(r)
+    # Intercalados desde los extremos: el orden pedido no coincide con el de la llave primaria,
+    # así se nota si la API devolviera los activos en el orden de PostgreSQL.
+    return [ids[i // 2] if i % 2 == 0 else ids[-(i // 2) - 1] for i in range(len(ids))]
+
+
+def _entradas_log_pg(texto: str) -> list[str]:
+    """Une las líneas de continuación (la consulta ocupa varias) en una entrada por mensaje."""
+    entradas: list[str] = []
+    for linea in texto.splitlines():
+        linea = linea.split("| ", 1)[1] if "| " in linea[:40] else linea
+        if _INICIO_LOG_PG.match(linea) or not entradas:
+            entradas.append(linea)
+        else:
+            entradas[-1] += " " + linea.strip()
+    return entradas
+
+
+def _consultas_entre_marcas(texto: str, inicio: str, fin: str) -> list[str] | None:
+    """Las sentencias ejecutadas por la API entre dos marcas de psql (None si falta alguna)."""
+    entradas = _entradas_log_pg(texto)
+    posiciones = [i for i, e in enumerate(entradas) if inicio in e or fin in e]
+    if len(posiciones) < 2:
+        return None
+    entre = entradas[posiciones[0] + 1 : posiciones[-1]]
+    return [e.split("LOG:", 1)[1].strip() for e in entre if "LOG:  execute" in e or "LOG:  statement" in e]
+
+
+def _contar_consultas(c: Contexto, quien: EquipoFalso, e: str, ids: list[str]) -> Respuesta | None:
+    """Activa log_statement=all un momento, envía el lote y cuenta las consultas entre marcas."""
+    s = c.salida
+    marca = uuid4().hex[:8]
+    inicio, fin = f"hu04-inicio-{marca}", f"hu04-fin-{marca}"
+    desde = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    s.nota("Se activa log_statement = 'all' en PostgreSQL solo durante esta petición (ALTER SYSTEM")
+    s.nota("y pg_reload_conf, sin reiniciar) y se marca el log antes y después con psql.")
+    s.comando(c.entorno.texto_sql("ALTER SYSTEM SET log_statement = 'all'; SELECT pg_reload_conf();"), "Activar el log de sentencias")  # fmt: skip
+    r: Respuesta | None = None
+    try:
+        c.sql("ALTER SYSTEM SET log_statement = 'all';\nSELECT pg_reload_conf();")
+        c.dormir(1)  # el SIGHUP llega a las conexiones del pool antes de su próxima consulta
+        c.sql(f"SELECT '{inicio}';")
+        r, _ = _pedir_lote(c, quien, {"ids": ids}, 200, f"Lote de {len(ids)} ids que existen.")
+        c.sql(f"SELECT '{fin}';")
+        consultas = None
+        for _ in range(10):  # docker compose logs puede tardar un instante en tener la marca final
+            consultas = _consultas_entre_marcas(c.entorno.registros_bd(desde), inicio, fin)
+            if consultas is not None:
+                break
+            c.dormir(0.5)
+    except (OSError, RuntimeError, TimeoutExpired) as error:
+        s.comprobar(e, f"No se pudo leer el log de PostgreSQL: {error}", False)
+        return r
+    finally:
+        s.comando(c.entorno.texto_sql("ALTER SYSTEM RESET log_statement; SELECT pg_reload_conf();"), "Restaurar la configuración")  # fmt: skip
+        try:
+            c.sql("ALTER SYSTEM RESET log_statement;\nSELECT pg_reload_conf();")
+        except RuntimeError as error:
+            s.comprobar(e, f"No se pudo restaurar log_statement: {error}", False)
+    s.comando(c.entorno.texto("logs", "--no-color", "--since", desde, "db"), "Log de PostgreSQL entre las marcas")  # fmt: skip
+    if consultas is None:
+        s.comprobar(e, "el log de PostgreSQL tiene las dos marcas de la corrida", False)
+        return r
+    s.evidencia(f"Sentencias de la API entre {inicio} y {fin}", [x[:150] for x in consultas] or ["(ninguna)"])  # fmt: skip
+    a_activos = [x for x in consultas if "activos" in x.lower()]
+    texto = f"PostgreSQL registró {len(a_activos)} consulta(s) a activos para {len(ids)} ids (se esperaba 1, con id = ANY($1))"  # fmt: skip
+    s.comprobar(e, texto, len(a_activos) == 1 and "any($1)" in a_activos[0].lower().replace(" ", ""))
+    return r
+
+
+def _registro_api(c: Contexto, e: str, request_id: str) -> list[dict[str, Any]] | None:
+    """La línea de log de la API para un requestId: del compose local o de la EC2 por --ssh."""
+    s = c.salida
+    if c.entorno.disponible:
+        s.comando(c.entorno.texto("logs", "--no-color", "--tail", "2000", "api"), "Registros de la API")
+        for _ in range(10):
+            try:
+                registros = fiabilidad.registros_peticion(c.entorno.registros(), {request_id})
+            except (OSError, TimeoutExpired) as error:
+                s.comprobar(e, f"No se pudieron leer los logs de la API: {error}", False)
+                return None
+            if registros:
+                return registros
+            c.dormir(0.5)
+        return []
+    if c.ssh is not None:
+        texto = _ssh(c, e, "logs de la API en la EC2", c.ssh.cmd_logs_api())
+        return None if texto is None else fiabilidad.registros_peticion(texto, {request_id})
+    s.omitir(e, "leer el log de la API", f"{c.entorno.motivo}; contra la EC2 use --ssh usuario@host")
+    return None
+
+
+def hu_04(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-04 · Validar un lote de activos en una sola llamada")
+    s.nota("Como API de Telemetría requiero validar los activos de un lote de lecturas en una")
+    s.nota("sola llamada, sin una petición HTTP por sensor, y descartar los que no existen.")
+    if not c.entorno.disponible:
+        s.nota(f"Sin el docker compose local se omite la evidencia en BD y logs ({c.entorno.motivo}).")
+    # Fuera de local, los criterios 1 a 6 van como equipo-1 para no mezclarse con las llamadas
+    # reales de Telemetría (equipo-2) que sirven de evidencia de integración (T-INV-11). El
+    # criterio 7 sí necesita equipo-2: su línea se reconoce por el requestId de la corrida.
+    quien: EquipoFalso = c.telemetria if c.entorno.disponible else EquipoFalso("Inventario", "equipo-1", c.api, s)  # fmt: skip
+    s.nota(f"Los criterios 1 a 6 se envían como {quien.etiqueta}.")
+
+    if c.toca(1):
+        e = "HU-04 · Criterio 1"
+        s.criterio(1, "Dado un lote de 1 a 200 ids únicos que existen, cuando Telemetría envía POST "
+                   "/activos/consulta, entonces responde 200 con encontrados en el mismo orden de ids "
+                   "y desconocidos: [].")  # fmt: skip
+        ids = ["PL-002-TB-01", "PL-001-PS-07", "PL-003-PS-01", "PL-001-BB-01"]
+        r, ok = _pedir_lote(c, quien, {"ids": ids}, 200, "Cuatro activos de la semilla, en un orden que no es el alfabético.")  # fmt: skip
+        s.comprobar(e, f"encontrados = {_encontrados(r)} (mismo orden que ids)", ok and _encontrados(r) == ids)  # fmt: skip
+        s.comprobar(e, f"desconocidos = {_desconocidos(r)} (se esperaba [])", ok and _cuerpo(r).get("desconocidos") == [])  # fmt: skip
+        completos = all(set(a) >= {"id", "plantaId", "tipo", "estado", "capacidadNominalKw", "actualizadoEn"} for a in _cuerpo(r).get("encontrados") or [{}])  # fmt: skip
+        s.comprobar(e, "cada activo viene completo (id, plantaId, tipo, estado, capacidadNominalKw, actualizadoEn)", ok and completos)  # fmt: skip
+        r, ok = _pedir_lote(c, quien, {"ids": ["PL-001-PS-07"]}, 200, "El mínimo: un solo id.")
+        s.comprobar(e, "un lote de 1 id → 200 con ese activo", ok and _encontrados(r) == ["PL-001-PS-07"])
+        c.evidencia_sql(e, "los activos del lote", "select count(*) from activos where id = any(array['PL-002-TB-01','PL-001-PS-07','PL-003-PS-01','PL-001-BB-01'])", "4")  # fmt: skip
+        s.pausa()
+
+    if c.toca(2):
+        e = "HU-04 · Criterio 2"
+        s.criterio(2, "Dado un lote mixto, cuando se consulta, entonces responde 200: los existentes van "
+                   "en encontrados y los inexistentes en desconocidos, ambos en el orden pedido; un id "
+                   "desconocido no produce error.")  # fmt: skip
+        ids = ["PL-999-PS-01", "PL-001-PS-07", "PL-998-TB-09", "PL-002-TB-01", "PL-001-PS-99"]
+        r, ok = _pedir_lote(c, quien, {"ids": ids}, 200, "Lecturas de activos reales mezcladas con activos que no existen.")  # fmt: skip
+        s.comprobar(e, f"encontrados = {_encontrados(r)}", ok and _encontrados(r) == ["PL-001-PS-07", "PL-002-TB-01"])  # fmt: skip
+        s.comprobar(e, f"desconocidos = {_desconocidos(r)}", ok and _desconocidos(r) == ["PL-999-PS-01", "PL-998-TB-09", "PL-001-PS-99"])  # fmt: skip
+        r, ok = _pedir_lote(c, quien, {"ids": ["PL-999-PS-01", "PL-999-PS-02"]}, 200, "Ninguno existe: sigue siendo 200.")  # fmt: skip
+        s.comprobar(e, "todos desconocidos → 200 con encontrados: [] y los dos en desconocidos", ok and _cuerpo(r).get("encontrados") == [] and _desconocidos(r) == ["PL-999-PS-01", "PL-999-PS-02"])  # fmt: skip
+        c.evidencia_sql(e, "los ids del lote que existen", "select string_agg(id, ',' order by id) from activos where id = any(array['PL-999-PS-01','PL-001-PS-07','PL-998-TB-09','PL-002-TB-01','PL-001-PS-99'])", "PL-001-PS-07,PL-002-TB-01")  # fmt: skip
+        s.pausa()
+
+    if c.toca(3):
+        e = "HU-04 · Criterio 3"
+        s.criterio(3, "Dado un lote vacío o con más de 200 ids, cuando se envía, entonces responde 400 "
+                   "LOTE_FUERA_DE_RANGO.")  # fmt: skip
+        for ids, que in (([], "lote vacío"), ([f"HU04-{i:03d}" for i in range(MAX_IDS_CONSULTA + 1)], "201 ids")):  # fmt: skip
+            r, _ = _pedir_lote(c, quien, {"ids": ids}, 400, f"Rechazado: {que}.")
+            _comprobar_error(c, e, r, "LOTE_FUERA_DE_RANGO", que)
+        s.pausa()
+
+    if c.toca(4):
+        e = "HU-04 · Criterio 4"
+        s.criterio(4, "Dado un lote con ids repetidos, cuando se envía, entonces responde 400 "
+                   "IDS_REPETIDOS con detalles que indican cuáles se repiten.")  # fmt: skip
+        ids = ["PL-001-PS-07", "PL-002-TB-01", "PL-001-PS-07", "PL-003-PS-01", "PL-002-TB-01"]
+        r, _ = _pedir_lote(c, quien, {"ids": ids}, 400, "Dos ids aparecen dos veces.")
+        _comprobar_error(c, e, r, "IDS_REPETIDOS", "ids repetidos")
+        detalles = _cuerpo(r).get("detalles") or []
+        textos = [f"{d.get('campo')}: {d.get('problema')}" for d in detalles if isinstance(d, dict)]
+        s.evidencia("detalles", textos or ["(sin detalles)"])
+        s.comprobar(e, "detalles señala ids[2] (PL-001-PS-07) e ids[4] (PL-002-TB-01)", [d.get("campo") for d in detalles if isinstance(d, dict)] == ["ids[2]", "ids[4]"] and "PL-001-PS-07" in textos[0] and "PL-002-TB-01" in textos[1])  # fmt: skip
+        s.pausa()
+
+    if c.toca(5):
+        e = "HU-04 · Criterio 5"
+        s.criterio(5, "Dado un cuerpo inválido (sin ids, ids que no es arreglo, un id fuera del patrón "
+                   "^[A-Za-z0-9_-]{1,64}$ o campos extra), cuando se envía, entonces responde 400 "
+                   "SOLICITUD_INVALIDA.")  # fmt: skip
+        casos: list[tuple[Any, str]] = [
+            ({}, "sin ids"),
+            ({"ids": "PL-001-PS-07"}, "ids no es un arreglo"),
+            ({"ids": ["PL-001-PS-07", "PL 001"]}, "id con un espacio"),
+            ({"ids": ["x" * 65]}, "id de 65 caracteres"),
+            ({"ids": ["PL-001-PS-07"], "extra": True}, "campo extra"),
+        ]
+        for cuerpo, que in casos:
+            r, _ = _pedir_lote(c, quien, cuerpo, 400, f"Rechazado: {que}.")
+            _comprobar_error(c, e, r, "SOLICITUD_INVALIDA", que)
+        s.pausa()
+
+    if c.toca(6):
+        e = "HU-04 · Criterio 6"
+        s.criterio(6, "Dado un lote de 200 ids, cuando se consulta, entonces Inventario hace una sola "
+                   "consulta a PostgreSQL (WHERE id = ANY($1)), no una por id, y responde en menos de "
+                   "1 s en local.")  # fmt: skip
+        ids = _ids_existentes(c, MAX_IDS_CONSULTA)
+        if len(ids) != MAX_IDS_CONSULTA:
+            s.comprobar(e, f"se obtuvieron {len(ids)} ids del catálogo (se necesitan 200)", False)
+        else:
+            if c.entorno.disponible:
+                r = _contar_consultas(c, quien, e, ids)
+            else:
+                s.omitir(e, "contar las consultas en el log de PostgreSQL", c.entorno.motivo)
+                r, _ = _pedir_lote(c, quien, {"ids": ids}, 200, f"Lote de {len(ids)} ids que existen.")
+            if r is not None:
+                s.comprobar(e, "los 200 vuelven en encontrados, en el orden pedido", r.estado == 200 and _encontrados(r) == ids)  # fmt: skip
+                s.comprobar(e, f"respondió en {r.ms:.0f} ms (menos de 1000 ms)", r.estado == 200 and r.ms < 1000)  # fmt: skip
+        s.pausa()
+
+    if c.toca(7):
+        e = "HU-04 · Criterio 7"
+        s.criterio(7, "Dado que la petición trae X-Equipo-Consumidor: equipo-2, cuando se procesa, "
+                   "entonces el log de Inventario registra la llamada con ese equipo y el requestId "
+                   "devuelto.")  # fmt: skip
+        id_ = str(uuid4())
+        _curl_lote(c, c.telemetria, {"ids": ["PL-001-PS-07"]})
+        c.salida.comando(f'  -H "X-Request-Id: {id_}"', "con su propio identificador")
+        r = c.api.enviar("POST", RUTA_CONSULTA, c.telemetria.codigo, {"ids": ["PL-001-PS-07"]}, request_id=id_)  # fmt: skip
+        s.respuesta(r, 200, f"Telemetría envía su propio X-Request-Id: {id_}")
+        devuelto = r.cabeceras.get("x-request-id", "")
+        s.comprobar(e, f"la respuesta devuelve X-Request-Id {devuelto}", r.estado == 200 and devuelto == id_)  # fmt: skip
+        registros = _registro_api(c, e, id_)
+        if registros is not None:
+            s.evidencia("Línea de log de esta petición", [json.dumps(x, ensure_ascii=False) for x in registros] or ["(no apareció)"])  # fmt: skip
+            s.comprobar(e, "una línea JSON con POST /activos/consulta, estado 200, equipo equipo-2 y ese requestId", (
+                len(registros) == 1 and registros[0].get("metodo") == "POST"
+                and registros[0].get("ruta") == RUTA_CONSULTA and registros[0].get("estado") == 200
+                and registros[0].get("equipo") == "equipo-2" and registros[0].get("requestId") == id_
+            ))  # fmt: skip
         s.pausa()
 
 
@@ -1014,11 +1280,12 @@ def _borrar_pod(c: Contexto, e: str, k: infra.Kubectl, peticiones: int = 60) -> 
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
+    "04": hu_04,
     "05": hu_05,
     "07": hu_07,
     "08": hu_08,
 }
-PENDIENTES = ("03", "04", "06")
+PENDIENTES = ("03", "06")
 
 
 def _parser() -> argparse.ArgumentParser:
