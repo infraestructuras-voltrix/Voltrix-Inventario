@@ -1,15 +1,16 @@
-# Integración continua de Inventario (rama develop).
+# Integración continua de Inventario.
 #
-# Corre en cada Pull Request hacia develop:
+# Corre en cada Pull Request hacia develop o main:
 #   1. linter ...... golangci-lint (el equivalente de ruff para Go). Configuración en .golangci.yml.
 #   2. seguridad ... análisis estático OWASP Top 10 con Semgrep. Falla el PR si encuentra algo.
+#   3. pruebas ..... pruebas unitarias y de integración con detector de carreras.
 # No necesita secretos.
 
 name: CI
 
 on:
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
 
 permissions:
   contents: read
@@ -25,6 +26,37 @@ env:
   SEMGREP_VERSION: "1.185.0"
 
 jobs:
+  pruebas:
+    name: Pruebas Go (race y PostgreSQL)
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: inventario_test
+          POSTGRES_USER: inventario
+          POSTGRES_PASSWORD: inventario_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U inventario -d inventario_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Ejecutar pruebas unitarias y de integración
+        env:
+          INVENTARIO_TEST_DSN: postgres://inventario:inventario_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/inventario_test?sslmode=disable
+        run: go test -race ./...
+
   linter:
     name: Linter (golangci-lint)
     runs-on: ubuntu-latest

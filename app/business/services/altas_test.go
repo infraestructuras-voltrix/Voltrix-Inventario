@@ -16,7 +16,7 @@ type repositorioAltasFalso struct {
 	planta    *domain.Planta
 }
 
-func (r *repositorioAltasFalso) InsertarPlanta(_ context.Context, p domain.Planta) (domain.Planta, error) {
+func (r *repositorioAltasFalso) InsertarPlanta(_ context.Context, p domain.Planta, _ bool) (domain.Planta, error) {
 	if r.err != nil {
 		return domain.Planta{}, r.err
 	}

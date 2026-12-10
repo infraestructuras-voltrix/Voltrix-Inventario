@@ -45,17 +45,17 @@ func (a Altas) InsertarActivo(ctx context.Context, activo domain.Activo) (domain
 const sqlInsertarPlanta = `INSERT INTO plantas
 		(id, nombre, tipo, cliente_id, municipio, capacidad_instalada_kw, creado_en)
 	VALUES ($1, $2, $3, $4, $5, $6, $7)
-	RETURNING id, nombre, tipo, cliente_id, municipio, capacidad_instalada_kw, creado_en`
+	RETURNING id, nombre, tipo, cliente_id, municipio, COALESCE(capacidad_instalada_kw, 0), creado_en`
 
 // InsertarPlanta guarda la planta y la devuelve como quedó en la base. La llave primaria
 // rechaza un id repetido (Duplicado).
-func (a Altas) InsertarPlanta(ctx context.Context, planta domain.Planta) (domain.Planta, error) {
-	var municipio any // NULL si no se informó
-	if planta.Municipio != nil {
-		municipio = *planta.Municipio
+func (a Altas) InsertarPlanta(ctx context.Context, planta domain.Planta, capacidadDeclarada bool) (domain.Planta, error) {
+	var capacidad any
+	if capacidadDeclarada {
+		capacidad = planta.CapacidadInstaladaKw
 	}
 	guardada, err := leerPlanta(a.DB.QueryRowContext(ctx, sqlInsertarPlanta,
-		planta.ID, planta.Nombre, planta.Tipo, planta.ClienteID, municipio,
-		planta.CapacidadInstaladaKw, planta.CreadoEn))
+		planta.ID, planta.Nombre, planta.Tipo, planta.ClienteID, planta.Municipio,
+		capacidad, planta.CreadoEn))
 	return guardada, traducirError(err)
 }

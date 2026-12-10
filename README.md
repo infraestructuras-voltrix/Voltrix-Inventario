@@ -51,7 +51,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `infra/floci/` | IaC | Clúster EKS emulado en Floci con Terraform (red, IAM de mínimo privilegio y clúster): `recrear.sh` (todo en un comando), `crear.sh`, `destruir.sh`, `desplegar-app.sh`, `abrir-api.sh` y `quitar-app.sh` (la API en el clúster) y `evidencia.sh` (ver [infra/floci/README.md](infra/floci/README.md)). S3 no aplica: Inventario no guarda archivos. |
 | `deploy/kubernetes/` | Despliegue | Manifiestos de Kubernetes equivalentes a `docker-compose.yaml`: API con 2 réplicas, PostgreSQL con PVC, ConfigMap y ejemplo del Secret. Los aplica `infra/floci/desplegar-app.sh`. |
 | `scripts/demo/` | Demos | Pruebas demo por criterios de aceptación (`python -m scripts.demo.criterios --hu NN`) y por escenas de integración (`python -m scripts.demo`). Ver [scripts/demo/README.md](scripts/demo/README.md). |
-| `.github/workflows/` | CI/CD | CI (linter y Semgrep) y CD (GHCR y EC2). |
+| `.github/workflows/` | CI/CD | CI (linter, Semgrep y pruebas) y CD (GHCR y EC2). |
 
 ## 3. Qué ya está listo
 
@@ -78,7 +78,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `GET /plantas/{plantaId}` | Planta con el resumen de sus activos por tipo y estado |
 | `POST /activos/actualizaciones-estado` | Aplica un lote de 1 a 100 cambios de estado en PostgreSQL y devuelve un resultado por activo en el orden de la solicitud. La línea base procesa con un worker |
 | `POST /activos/consulta` | Consulta de 1 a 200 activos en una sola llamada (`WHERE id = ANY($1)`): `encontrados` en el orden pedido y `desconocidos` aparte, sin error |
-| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Sin `capacidadInstaladaKw` queda en 0, porque aún no tiene activos |
+| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Si se omite `capacidadInstaladaKw`, se calcula al consultar la planta sumando paneles y turbinas. Sin activos de generación, vale 0 |
 | `POST /activos` | Registra un activo en una planta existente (201 con `Location`; 409 si el id ya existe; 422 `PLANTA_DESCONOCIDA` si la planta no existe) |
 | `GET /health`, `GET /openapi.yaml` | Salud y contrato |
 
@@ -150,10 +150,11 @@ Cada integrante trabaja en su rama, abre un PR hacia `develop` (lo revisa el CI)
 
 ## 8. CI/CD y despliegue
 
-**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop`:
+**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop` o `main`:
 
 1. Linter: `golangci-lint` con la configuración de `.golangci.yml` (errcheck, govet, staticcheck, ineffassign, unused, formato `gofmt` y reglas de capas con `depguard`).
 2. Seguridad: Semgrep con las reglas OWASP Top 10, Go, secretos, Dockerfile, Compose y GitHub Actions.
+3. **Pruebas Go (race y PostgreSQL)** ejecuta `go test -race ./...`, incluidas las pruebas unitarias y de integración y la prueba de concurrencia de HU-INV-06. Las pruebas de integración usan `INVENTARIO_TEST_DSN` para conectarse al servicio temporal `postgres:16-alpine` con credenciales de prueba. El job falla si una prueba falla o se detecta una carrera. No requiere secretos ni ejecuta benchmarks.
 
 **Despliegue continuo** (`.github/workflows/cd.yml`), en cada push a `main` (al fusionar `develop`) o a mano desde *Actions → CD → Run workflow*: se publica la imagen en GHCR (`ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:<commit>` y `:latest`), que es **pública**: la EC2 y el clúster de Floci la descargan sin `docker login` ni secretos de registro. Luego se copia `docker-compose.yaml` a la EC2 por SSH, se reinician los contenedores y se verifica `/health`, que reporta el commit desplegado en `version`. Si la versión nueva no responde, el pipeline vuelve a la imagen que estaba corriendo y el job falla. Los cambios de esquema deben admitir la versión anterior de la API.
 
