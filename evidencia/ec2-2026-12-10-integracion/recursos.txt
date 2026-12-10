@@ -1,0 +1,365 @@
+=== 2026-12-10T03:22:47Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.68MiB / 128MiB (6.00%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.96MiB / 256MiB (7.01%)
+Mem:             909         424          69           7         553         485
+Swap:           1023          69         954
+=== 2026-12-10T03:22:54Z
+voltrix-inventario-api-1 cpu=2.65% mem=7.762MiB / 128MiB (6.06%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.83MiB / 256MiB (6.97%)
+Mem:             909         409          83           7         553         499
+Swap:           1023          69         954
+=== 2026-12-10T03:23:01Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.762MiB / 128MiB (6.06%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.87MiB / 256MiB (6.98%)
+Mem:             909         417          75           7         553         491
+Swap:           1023          69         954
+=== 2026-12-10T03:23:09Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.555MiB / 128MiB (5.90%)
+voltrix-inventario-db-1 cpu=3.51% mem=18MiB / 256MiB (7.03%)
+Mem:             909         417          75           7         553         491
+Swap:           1023          69         954
+=== 2026-12-10T03:23:16Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.586MiB / 128MiB (5.93%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.92MiB / 256MiB (7.00%)
+Mem:             909         410          83           7         554         499
+Swap:           1023          69         954
+=== 2026-12-10T03:23:23Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.445MiB / 128MiB (5.82%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.79MiB / 256MiB (6.95%)
+Mem:             909         414          78           7         554         494
+Swap:           1023          69         954
+=== 2026-12-10T03:23:30Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.719MiB / 128MiB (6.03%)
+voltrix-inventario-db-1 cpu=3.63% mem=18.18MiB / 256MiB (7.10%)
+Mem:             909         417          76           7         554         492
+Swap:           1023          69         954
+=== 2026-12-10T03:23:37Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.52MiB / 128MiB (5.87%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.78MiB / 256MiB (6.95%)
+Mem:             909         415          77           7         554         494
+Swap:           1023          69         954
+=== 2026-12-10T03:23:44Z
+voltrix-inventario-api-1 cpu=2.65% mem=7.688MiB / 128MiB (6.01%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.86MiB / 256MiB (6.98%)
+Mem:             909         420          72           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:23:51Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.688MiB / 128MiB (6.01%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.89MiB / 256MiB (6.99%)
+Mem:             909         420          72           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:23:58Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.43MiB / 128MiB (5.80%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.04MiB / 256MiB (7.05%)
+Mem:             909         416          76           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:24:05Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.848MiB / 128MiB (6.13%)
+voltrix-inventario-db-1 cpu=3.84% mem=18.02MiB / 256MiB (7.04%)
+Mem:             909         421          71           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:24:12Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.06MiB / 128MiB (7.86%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.05MiB / 256MiB (7.05%)
+Mem:             909         419          73           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:24:19Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.906MiB / 128MiB (7.74%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.13MiB / 256MiB (7.08%)
+Mem:             909         424          68           7         554         485
+Swap:           1023          69         954
+=== 2026-12-10T03:24:26Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.867MiB / 128MiB (7.71%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.91MiB / 256MiB (7.00%)
+Mem:             909         416          76           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:24:33Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.867MiB / 128MiB (7.71%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.82MiB / 256MiB (6.96%)
+Mem:             909         415          77           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:24:41Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.09MiB / 128MiB (7.89%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.1MiB / 256MiB (7.07%)
+Mem:             909         419          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:24:48Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.21MiB / 128MiB (7.98%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.98MiB / 256MiB (7.03%)
+Mem:             909         415          77           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:24:55Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.05MiB / 128MiB (7.85%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.87MiB / 256MiB (6.98%)
+Mem:             909         424          68           7         554         484
+Swap:           1023          69         954
+=== 2026-12-10T03:25:02Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.965MiB / 128MiB (7.79%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.89MiB / 256MiB (6.99%)
+Mem:             909         420          72           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:25:09Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.863MiB / 128MiB (7.71%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.96MiB / 256MiB (7.02%)
+Mem:             909         414          78           7         554         495
+Swap:           1023          69         954
+=== 2026-12-10T03:25:16Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.23MiB / 128MiB (7.99%)
+voltrix-inventario-db-1 cpu=3.53% mem=18.02MiB / 256MiB (7.04%)
+Mem:             909         421          71           7         554         487
+Swap:           1023          69         954
+=== 2026-12-10T03:25:23Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.82MiB / 128MiB (7.67%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.13MiB / 256MiB (7.08%)
+Mem:             909         422          70           7         554         487
+Swap:           1023          69         954
+=== 2026-12-10T03:25:30Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.17MiB / 128MiB (7.95%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.84MiB / 256MiB (6.97%)
+Mem:             909         418          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:25:37Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.48MiB / 128MiB (8.19%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.9MiB / 256MiB (6.99%)
+Mem:             909         416          76           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:25:44Z
+voltrix-inventario-api-1 cpu=2.45% mem=10.76MiB / 128MiB (8.41%)
+voltrix-inventario-db-1 cpu=0.48% mem=18.13MiB / 256MiB (7.08%)
+Mem:             909         421          71           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:25:51Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.76MiB / 128MiB (8.41%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.93MiB / 256MiB (7.00%)
+Mem:             909         416          75           7         554         492
+Swap:           1023          69         954
+=== 2026-12-10T03:25:58Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.77MiB / 128MiB (8.41%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.03MiB / 256MiB (7.04%)
+Mem:             909         415          77           7         554         494
+Swap:           1023          69         954
+=== 2026-12-10T03:26:05Z
+voltrix-inventario-api-1 cpu=2.54% mem=10.84MiB / 128MiB (8.47%)
+voltrix-inventario-db-1 cpu=0.02% mem=17.77MiB / 256MiB (6.94%)
+Mem:             909         419          73           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:26:11Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.56MiB / 128MiB (8.25%)
+voltrix-inventario-db-1 cpu=1.59% mem=19.29MiB / 256MiB (7.53%)
+Mem:             909         423          69           7         554         485
+Swap:           1023          69         954
+=== 2026-12-10T03:26:18Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.68MiB / 128MiB (8.34%)
+voltrix-inventario-db-1 cpu=0.01% mem=18.15MiB / 256MiB (7.09%)
+Mem:             909         415          76           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:26:26Z
+voltrix-inventario-api-1 cpu=2.58% mem=10.76MiB / 128MiB (8.41%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.93MiB / 256MiB (7.01%)
+Mem:             909         420          71           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:26:32Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.76MiB / 128MiB (8.41%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.84MiB / 256MiB (6.97%)
+Mem:             909         419          73           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:26:39Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.82MiB / 128MiB (8.45%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         419          73           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:26:46Z
+voltrix-inventario-api-1 cpu=2.52% mem=10.8MiB / 128MiB (8.44%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.98MiB / 256MiB (7.03%)
+Mem:             909         417          74           7         554         491
+Swap:           1023          69         954
+=== 2026-12-10T03:26:53Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.72MiB / 128MiB (8.38%)
+voltrix-inventario-db-1 cpu=3.43% mem=17.99MiB / 256MiB (7.03%)
+Mem:             909         424          68           7         554         484
+Swap:           1023          69         954
+=== 2026-12-10T03:27:00Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.8MiB / 128MiB (8.44%)
+voltrix-inventario-db-1 cpu=1.38% mem=19.29MiB / 256MiB (7.54%)
+Mem:             909         421          71           7         554         487
+Swap:           1023          69         954
+=== 2026-12-10T03:27:07Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.86MiB / 128MiB (8.49%)
+voltrix-inventario-db-1 cpu=3.45% mem=17.91MiB / 256MiB (7.00%)
+Mem:             909         422          70           7         554         486
+Swap:           1023          69         954
+=== 2026-12-10T03:27:14Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.67MiB / 128MiB (8.33%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.87MiB / 256MiB (6.98%)
+Mem:             909         416          76           7         554         493
+Swap:           1023          69         954
+=== 2026-12-10T03:27:21Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.98MiB / 128MiB (8.58%)
+voltrix-inventario-db-1 cpu=0.53% mem=17.89MiB / 256MiB (6.99%)
+Mem:             909         421          70           7         554         487
+Swap:           1023          69         954
+=== 2026-12-10T03:27:28Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.68MiB / 128MiB (8.34%)
+voltrix-inventario-db-1 cpu=3.53% mem=18.05MiB / 256MiB (7.05%)
+Mem:             909         422          69           7         554         486
+Swap:           1023          69         954
+=== 2026-12-10T03:27:35Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.55MiB / 128MiB (8.25%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.91MiB / 256MiB (7.00%)
+Mem:             909         418          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:27:42Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.7MiB / 128MiB (8.36%)
+voltrix-inventario-db-1 cpu=3.51% mem=17.82MiB / 256MiB (6.96%)
+Mem:             909         419          72           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:27:49Z
+voltrix-inventario-api-1 cpu=0.00% mem=10.99MiB / 128MiB (8.59%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.14MiB / 256MiB (7.08%)
+Mem:             909         420          71           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:27:56Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.719MiB / 128MiB (7.59%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.81MiB / 256MiB (6.96%)
+Mem:             909         422          70           7         554         486
+Swap:           1023          69         954
+=== 2026-12-10T03:28:03Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.656MiB / 128MiB (7.54%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.87MiB / 256MiB (6.98%)
+Mem:             909         417          74           7         554         491
+Swap:           1023          69         954
+=== 2026-12-10T03:28:11Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.785MiB / 128MiB (7.64%)
+voltrix-inventario-db-1 cpu=0.01% mem=18MiB / 256MiB (7.03%)
+Mem:             909         418          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:28:18Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.535MiB / 128MiB (7.45%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.86MiB / 256MiB (6.97%)
+Mem:             909         420          71           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:28:25Z
+voltrix-inventario-api-1 cpu=2.50% mem=9.742MiB / 128MiB (7.61%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.75MiB / 256MiB (6.94%)
+Mem:             909         429          63           7         554         479
+Swap:           1023          69         954
+=== 2026-12-10T03:28:32Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.742MiB / 128MiB (7.61%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.75MiB / 256MiB (6.94%)
+Mem:             909         420          72           7         554         488
+Swap:           1023          69         954
+=== 2026-12-10T03:28:38Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.668MiB / 128MiB (7.55%)
+voltrix-inventario-db-1 cpu=3.40% mem=17.98MiB / 256MiB (7.03%)
+Mem:             909         423          69           7         554         486
+Swap:           1023          69         954
+=== 2026-12-10T03:28:45Z
+voltrix-inventario-api-1 cpu=2.55% mem=9.703MiB / 128MiB (7.58%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         419          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:28:52Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.703MiB / 128MiB (7.58%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.91MiB / 256MiB (6.99%)
+Mem:             909         413          78           7         554         495
+Swap:           1023          69         954
+=== 2026-12-10T03:28:59Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.625MiB / 128MiB (7.52%)
+voltrix-inventario-db-1 cpu=2.14% mem=18.15MiB / 256MiB (7.09%)
+Mem:             909         419          73           7         554         490
+Swap:           1023          69         954
+=== 2026-12-10T03:29:06Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.91MiB / 128MiB (7.74%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.82MiB / 256MiB (6.96%)
+Mem:             909         422          69           7         554         486
+Swap:           1023          69         954
+=== 2026-12-10T03:29:13Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.426MiB / 128MiB (7.36%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.7MiB / 256MiB (6.92%)
+Mem:             909         417          74           7         554         491
+Swap:           1023          69         954
+=== 2026-12-10T03:29:20Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.562MiB / 128MiB (7.47%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.82MiB / 256MiB (6.96%)
+Mem:             909         420          71           7         554         489
+Swap:           1023          69         954
+=== 2026-12-10T03:29:27Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.812MiB / 128MiB (7.67%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         425          67           7         555         484
+Swap:           1023          69         954
+=== 2026-12-10T03:29:34Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.426MiB / 128MiB (7.36%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.7MiB / 256MiB (6.92%)
+Mem:             909         437          54           7         555         471
+Swap:           1023          69         954
+=== 2026-12-10T03:29:41Z
+voltrix-inventario-api-1 cpu=0.00% mem=9.613MiB / 128MiB (7.51%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.9MiB / 256MiB (6.99%)
+Mem:             909         420          71           7         555         488
+Swap:           1023          69         954
+=== 2026-12-10T03:29:48Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.535MiB / 128MiB (5.89%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         417          74           7         555         491
+Swap:           1023          69         954
+=== 2026-12-10T03:29:55Z
+voltrix-inventario-api-1 cpu=0.00% mem=8.035MiB / 128MiB (6.28%)
+voltrix-inventario-db-1 cpu=0.07% mem=17.77MiB / 256MiB (6.94%)
+Mem:             909         420          71           7         555         489
+Swap:           1023          69         954
+=== 2026-12-10T03:30:03Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.816MiB / 128MiB (6.11%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.79MiB / 256MiB (6.95%)
+Mem:             909         410          80           7         555         498
+Swap:           1023          69         954
+=== 2026-12-10T03:30:10Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.535MiB / 128MiB (5.89%)
+voltrix-inventario-db-1 cpu=3.46% mem=17.9MiB / 256MiB (6.99%)
+Mem:             909         421          70           7         556         488
+Swap:           1023          69         954
+=== 2026-12-10T03:30:17Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.836MiB / 128MiB (6.12%)
+voltrix-inventario-db-1 cpu=0.01% mem=17.98MiB / 256MiB (7.02%)
+Mem:             909         411          79           7         556         497
+Swap:           1023          69         954
+=== 2026-12-10T03:30:24Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.836MiB / 128MiB (6.12%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.91MiB / 256MiB (7.00%)
+Mem:             909         411          79           7         556         497
+Swap:           1023          69         954
+=== 2026-12-10T03:30:31Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.59MiB / 128MiB (5.93%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.8MiB / 256MiB (6.95%)
+Mem:             909         411          79           7         556         497
+Swap:           1023          69         954
+=== 2026-12-10T03:30:38Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.969MiB / 128MiB (6.23%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         410          80           7         556         498
+Swap:           1023          69         954
+=== 2026-12-10T03:30:45Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.727MiB / 128MiB (6.04%)
+voltrix-inventario-db-1 cpu=3.51% mem=17.95MiB / 256MiB (7.01%)
+Mem:             909         411          79           7         556         498
+Swap:           1023          69         954
+=== 2026-12-10T03:30:52Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.785MiB / 128MiB (6.08%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.01MiB / 256MiB (7.03%)
+Mem:             909         412          78           7         556         497
+Swap:           1023          69         954
+=== 2026-12-10T03:30:58Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.938MiB / 128MiB (6.20%)
+voltrix-inventario-db-1 cpu=0.00% mem=18.16MiB / 256MiB (7.10%)
+Mem:             909         409          80           7         556         499
+Swap:           1023          69         954
+=== 2026-12-10T03:31:05Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.707MiB / 128MiB (6.02%)
+voltrix-inventario-db-1 cpu=3.56% mem=18.15MiB / 256MiB (7.09%)
+Mem:             909         414          76           7         556         494
+Swap:           1023          69         954
+=== 2026-12-10T03:31:12Z
+voltrix-inventario-api-1 cpu=0.00% mem=7.535MiB / 128MiB (5.89%)
+voltrix-inventario-db-1 cpu=0.00% mem=17.84MiB / 256MiB (6.97%)
+Mem:             909         415          75           7         556         493
+Swap:           1023          69         954

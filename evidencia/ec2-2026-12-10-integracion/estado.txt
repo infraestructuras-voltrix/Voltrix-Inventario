@@ -1,0 +1,10 @@
+Thu Dec 10 03:31:21 UTC 2026
+{"estado":"disponible","baseDatos":"ok","version":"41223cc544b826c1a8d63739af032bf3c1377316","tiempoActivoSeg":106002}
+
+               total        used        free      shared  buff/cache   available
+Mem:             909         422          67           7         556         486
+Swap:           1023          69         954
+CONTAINER ID   NAME                       CPU %     MEM USAGE / LIMIT   MEM %     NET I/O           BLOCK I/O         PIDS
+d34e968bd104   voltrix-inventario-api-1   0.00%     8.035MiB / 128MiB   6.28%     3.53MB / 5.8MB    7.32MB / 410kB    8
+7aa9055033a9   voltrix-inventario-db-1    0.00%     18.04MiB / 256MiB   7.04%     8.16MB / 8.97MB   21.8MB / 65.1MB   7
+ 03:31:22 up 6 days, 10:05,  3 users,  load average: 0.06, 0.03, 0.01

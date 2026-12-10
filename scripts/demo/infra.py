@@ -101,6 +101,9 @@ class Ec2Ssh:
     def cmd_memoria(self) -> str:
         return "swapon --show --noheadings; echo ---; free -m"
 
+    def cmd_logs_api(self, desde: str = "15m") -> str:
+        return f"cd ~/{self.directorio} && docker compose logs --no-color --since {desde} api"
+
     @property
     def cmd_contenedores(self) -> str:
         formato = "{{.Name}}|{{.HostConfig.Memory}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.StartedAt}}"  # fmt: skip

@@ -1,0 +1,2 @@
+api-1  | 2026-12-09T23:16:43.778596932Z {"time":"2026-12-09T23:16:43.77839947Z","level":"INFO","msg":"petición","metodo":"GET","ruta":"/plantas","estado":200,"duracionMs":6.482,"requestId":"eb84c0f5-e365-4535-90dd-69f87a8c2639","equipo":"equipo-4"}
+api-1  | 2026-12-09T23:16:43.893083136Z {"time":"2026-12-09T23:16:43.892934393Z","level":"INFO","msg":"petición","metodo":"GET","ruta":"/activos/PL-001-PS-07","estado":200,"duracionMs":0.799,"requestId":"eb84c0f5-e365-4535-90dd-69f87a8c2639","equipo":"equipo-4"}
