@@ -23,4 +23,4 @@ El resto de `api.log` (9.981 líneas) son peticiones sin `X-Equipo-Consumidor` v
 
 ## Memoria
 
-`docker stats` y `free -m` de `estado.txt` son una foto **posterior** a las llamadas (API 7,6 MiB / 128 MiB; BD 18 MiB / 256 MiB; 474 MiB disponibles, swap 69 MiB usada). La medición *durante* la prueba queda pendiente para la próxima ronda de llamadas.
+`docker stats` y `free -m` de `estado.txt` son una foto **posterior** a las llamadas (API 7,6 MiB / 128 MiB; BD 18 MiB / 256 MiB; 474 MiB disponibles, swap 69 MiB usada). La medición *durante* la prueba está en [`../ec2-2026-12-10-integracion/`](../ec2-2026-12-10-integracion/RESUMEN.md).

@@ -1,0 +1,3 @@
+api-1  | {"time":"2026-12-10T03:29:54.657786722Z","level":"INFO","msg":"petición","metodo":"POST","ruta":"/activos/consulta","estado":200,"duracionMs":1.014,"requestId":"a3e0d4a3-2dee-40a3-a485-71e12d185fce","equipo":"equipo-2"}
+api-1  | {"time":"2026-12-10T03:29:55.698343408Z","level":"INFO","msg":"petición","metodo":"POST","ruta":"/activos/consulta","estado":200,"duracionMs":0.994,"requestId":"d0482e82-06fa-4e9f-9b7e-0f857140aa4e","equipo":"equipo-2"}
+api-1  | {"time":"2026-12-10T03:29:57.559805286Z","level":"INFO","msg":"petición","metodo":"POST","ruta":"/activos/consulta","estado":200,"duracionMs":1.008,"requestId":"095ea347-d3f9-4175-bad0-3eb9b36d7030","equipo":"equipo-2"}
