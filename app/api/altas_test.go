@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"voltrix/inventario/app/business/domain"
@@ -24,7 +25,7 @@ func (a *altasFalsas) InsertarActivo(_ context.Context, activo domain.Activo) (d
 	return activo, nil
 }
 
-func (a *altasFalsas) InsertarPlanta(_ context.Context, planta domain.Planta) (domain.Planta, error) {
+func (a *altasFalsas) InsertarPlanta(_ context.Context, planta domain.Planta, _ bool) (domain.Planta, error) {
 	if a.err != nil {
 		return domain.Planta{}, a.err
 	}
@@ -74,11 +75,13 @@ func TestCrearActivoSolicitudInvalida(t *testing.T) {
 		"estado vacío":     `{"id":"PL-001-PS-90","plantaId":"PL-001","tipo":"turbina","estado":"","capacidadNominalKw":1}`,
 		"fecha inválida":   `{"id":"PL-001-PS-90","plantaId":"PL-001","tipo":"turbina","capacidadNominalKw":1,"fechaInstalacion":"14/03/2025"}`,
 		"campo extra":      `{"id":"PL-001-PS-90","plantaId":"PL-001","tipo":"turbina","capacidadNominalKw":1,"color":"rojo"}`,
+		"mayúsculas":       `{"id":"PL-001-PS-90","plantaId":"PL-001","tipo":"turbina","capacidadNominalKw":1,"Estado":"operativo"}`,
+		"fecha nula":       `{"id":"PL-001-PS-90","plantaId":"PL-001","tipo":"turbina","capacidadNominalKw":1,"fechaInstalacion":null}`,
 		"sin id":           `{"plantaId":"PL-001","tipo":"turbina","capacidadNominalKw":1}`,
 	} {
 		repo := &altasFalsas{}
 		w := pedir(servidorConAltas(t, repo), "POST", "/activos", cuerpo)
-		if c := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || c.Codigo != "SOLICITUD_INVALIDA" {
+		if c := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || c.Codigo != "SOLICITUD_INVALIDA" || len(c.Detalles) == 0 {
 			t.Errorf("%s: HTTP %d %+v", nombre, w.Code, c)
 		}
 		if repo.insertado != nil {
@@ -134,10 +137,14 @@ func TestCrearPlantaSolicitudInvalida(t *testing.T) {
 		"capacidad negativa": `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI-01","capacidadInstaladaKw":-1}`,
 		"campo extra":        `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI-01","color":"rojo"}`,
 		"id inválido":        `{"id":"PL 090","nombre":"X","tipo":"solar","clienteId":"CLI-01"}`,
+		"JSON incompleto":    `{"id":`,
+		"cuerpo nulo":        `null`,
+		"cuerpo mayor a 64 KiB": `{"id":"PL-090","nombre":"X","tipo":"solar","clienteId":"CLI-01"}` +
+			strings.Repeat(" ", TamanoMaximoCuerpo),
 	} {
 		repo := &altasFalsas{}
 		w := pedir(servidorConAltas(t, repo), "POST", "/plantas", cuerpo)
-		if c := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || c.Codigo != "SOLICITUD_INVALIDA" {
+		if c := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || c.Codigo != "SOLICITUD_INVALIDA" || len(c.Detalles) == 0 {
 			t.Errorf("%s: HTTP %d %+v", nombre, w.Code, c)
 		}
 		if repo.planta != nil {

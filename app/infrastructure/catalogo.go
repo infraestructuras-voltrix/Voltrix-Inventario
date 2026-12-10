@@ -17,12 +17,24 @@ const (
 	sqlContarPlantas = `SELECT count(*) FROM plantas
 		WHERE ($1 = '' OR tipo = $1) AND ($2 = '' OR cliente_id = $2)`
 
-	sqlListarPlantas = `SELECT id, nombre, tipo, cliente_id, municipio, capacidad_instalada_kw, creado_en
-		FROM plantas
-		WHERE ($1 = '' OR tipo = $1) AND ($2 = '' OR cliente_id = $2)
-		ORDER BY id LIMIT $3 OFFSET $4`
+	sqlListarPlantas = `SELECT p.id, p.nombre, p.tipo, p.cliente_id, p.municipio,
+			COALESCE(p.capacidad_instalada_kw, (
+				SELECT SUM(a.capacidad_nominal_kw)
+				FROM activos a
+				WHERE a.planta_id = p.id AND a.tipo IN ('panel_solar', 'turbina')
+			), 0), p.creado_en
+		FROM (
+			SELECT id, nombre, tipo, cliente_id, municipio, capacidad_instalada_kw, creado_en
+			FROM plantas
+			WHERE ($1 = '' OR tipo = $1) AND ($2 = '' OR cliente_id = $2)
+			ORDER BY id LIMIT $3 OFFSET $4
+		) p
+		ORDER BY p.id`
 
-	sqlBuscarPlanta = `SELECT p.id, p.nombre, p.tipo, p.cliente_id, p.municipio, p.capacidad_instalada_kw, p.creado_en,
+	sqlBuscarPlanta = `SELECT p.id, p.nombre, p.tipo, p.cliente_id, p.municipio,
+			COALESCE(p.capacidad_instalada_kw,
+				SUM(a.capacidad_nominal_kw) FILTER (WHERE a.tipo IN ('panel_solar', 'turbina')), 0),
+			p.creado_en,
 			count(a.id),
 			count(a.id) FILTER (WHERE a.tipo = 'panel_solar'),
 			count(a.id) FILTER (WHERE a.tipo = 'turbina'),

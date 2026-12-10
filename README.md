@@ -78,7 +78,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `GET /plantas/{plantaId}` | Planta con el resumen de sus activos por tipo y estado |
 | `POST /activos/actualizaciones-estado` | Aplica un lote de 1 a 100 cambios de estado en PostgreSQL y devuelve un resultado por activo en el orden de la solicitud. La línea base procesa con un worker |
 | `POST /activos/consulta` | Consulta de 1 a 200 activos en una sola llamada (`WHERE id = ANY($1)`): `encontrados` en el orden pedido y `desconocidos` aparte, sin error |
-| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Sin `capacidadInstaladaKw` queda en 0, porque aún no tiene activos |
+| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Si se omite `capacidadInstaladaKw`, se calcula al consultar la planta sumando paneles y turbinas. Sin activos de generación, vale 0 |
 | `POST /activos` | Registra un activo en una planta existente (201 con `Location`; 409 si el id ya existe; 422 `PLANTA_DESCONOCIDA` si la planta no existe) |
 | `GET /health`, `GET /openapi.yaml` | Salud y contrato |
 

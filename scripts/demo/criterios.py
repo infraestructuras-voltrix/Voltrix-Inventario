@@ -2,6 +2,7 @@
 
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
+    python -m scripts.demo.criterios --hu 03               # HU-INV-03: registrar plantas y activos
     python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
     python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
     python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
@@ -459,6 +460,135 @@ def hu_02(c: Contexto) -> None:
                   "GET /activos/{id}, entonces responde 503 NO_DISPONIBLE.",
                   [(rep, "/activos"), (tel, "/activos/PL-001-PS-07")])  # fmt: skip
         s.pausa()
+
+
+def hu_03(c: Contexto) -> None:
+    s = c.salida
+    escena = "HU-INV-03"
+    s.escena(3, "Registrar plantas y activos", "Las altas se leen de inmediato en el catálogo.")
+    prefijo = f"DEMO-03-{uuid4().hex[:12]}"
+    planta = {"id": prefijo, "nombre": "Planta demo", "tipo": "hibrida", "clienteId": "CLI-DEMO"}
+    declarada = dict(planta, id=f"{prefijo}-FIJA", municipio="Jamundí", capacidadInstaladaKw=120.5)
+    panel = {"id": f"{prefijo}-P", "plantaId": prefijo, "tipo": "panel_solar", "capacidadNominalKw": 2.5}
+    turbina = dict(panel, id=f"{prefijo}-T", tipo="turbina", capacidadNominalKw=10)
+    bateria = dict(panel, id=f"{prefijo}-B", tipo="banco_baterias", capacidadNominalKw=30)
+    ruta_planta = f"/plantas/{prefijo}"
+    ruta_panel = f"/activos/{panel['id']}"
+
+    def pedir(
+        metodo: str, ruta: str, esperado: int, descripcion: str,
+        cuerpo: dict[str, Any] | None = None, crudo: str | None = None,
+    ) -> Respuesta:
+        s.solicitud("Operador de Voltrix", metodo, ruta, cuerpo)
+        if crudo is not None:
+            s.nota(f"Cuerpo crudo de {len(crudo)} bytes: {crudo[:80]!r}")
+        r = c.api.enviar(metodo, ruta, "equipo-1", cuerpo, contenido_crudo=crudo)
+        s.comprobar(escena, descripcion, s.respuesta(r, esperado, descripcion))
+        return r
+
+    def marca_valida(valor: Any) -> bool:
+        if not isinstance(valor, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", valor
+        ):
+            return False
+        try:
+            return datetime.fromisoformat(valor).tzinfo is not None
+        except ValueError:
+            return False
+
+    if c.toca(1):
+        s.criterio(1, "Alta de planta con 201, Location y creadoEn generado por el servidor.")
+        r = pedir("POST", "/plantas", 201, "Registra una planta con capacidad declarada.", declarada)
+        cuerpo = _cuerpo(r)
+        s.comprobar(escena, "Devuelve los campos enviados, Location y creadoEn RFC 3339.",
+                    all(cuerpo.get(k) == v for k, v in declarada.items())
+                    and r.cabeceras.get("location") == f"/plantas/{declarada['id']}"
+                    and marca_valida(cuerpo.get("creadoEn")))
+
+    if any(c.toca(n) for n in (2, 3, 4, 6, 8)):
+        pedir("POST", "/plantas", 201, "Prepara una planta sin capacidad declarada.", planta)
+
+    if c.toca(2):
+        s.criterio(2, "La capacidad omitida comienza en 0 y suma paneles y turbinas.")
+        inicial = pedir("GET", ruta_planta, 200, "Consulta la planta sin activos.")
+        s.comprobar(escena, "La capacidad inicial es 0 kW.", _cuerpo(inicial).get("capacidadInstaladaKw") == 0)
+        for activo in (turbina, bateria):
+            pedir("POST", "/activos", 201, f"Registra {activo['tipo']}.", activo)
+        alta = pedir("POST", "/activos", 201, "Registra el panel.", dict(panel, fechaInstalacion="2026-12-03"))
+        r = pedir("GET", ruta_planta, 200, "Consulta la capacidad con los tres tipos de activo.")
+        s.comprobar(escena, "2,5 kW del panel + 10 kW de la turbina = 12,5 kW.", _cuerpo(r).get("capacidadInstaladaKw") == 12.5)
+
+    if c.toca(3):
+        s.criterio(3, "Una planta duplicada devuelve 409 y conserva el registro original.")
+        antes = pedir("GET", ruta_planta, 200, "Lee el registro original.")
+        r = pedir("POST", "/plantas", 409, "Reintenta con el mismo id.", dict(planta, nombre="Otro nombre"))
+        despues = pedir("GET", ruta_planta, 200, "Vuelve a leer el registro original.")
+        s.comprobar(escena, "DUPLICADO y la planta conserva todos sus campos.",
+                    _cuerpo(r).get("codigo") == "DUPLICADO" and _cuerpo(antes) == _cuerpo(despues))
+
+    if c.toca(4):
+        s.criterio(4, "Alta de activo con estado operativo por defecto, 201 y Location.")
+    if not c.toca(2) and any(c.toca(n) for n in (4, 6, 8)):
+        alta = pedir("POST", "/activos", 201, "Registra el panel.", dict(panel, fechaInstalacion="2026-12-03"))
+    if c.toca(4):
+        cuerpo = _cuerpo(alta)
+        s.comprobar(escena, "El alta del panel devuelve datos, estado operativo, Location y actualizadoEn RFC 3339.",
+                    alta.estado == 201 and all(cuerpo.get(k) == v for k, v in panel.items())
+                    and cuerpo.get("fechaInstalacion") == "2026-12-03"
+                    and cuerpo.get("estado") == "operativo" and alta.cabeceras.get("location") == ruta_panel
+                    and marca_valida(cuerpo.get("actualizadoEn")))
+
+    if c.toca(5):
+        s.criterio(5, "Un activo de una planta inexistente devuelve 422 y no se guarda.")
+        invalido = dict(panel, id=f"{prefijo}-HUERFANO", plantaId=f"{prefijo}-AUSENTE")
+        r = pedir("POST", "/activos", 422, "Rechaza una planta desconocida.", invalido)
+        s.comprobar(escena, "Devuelve PLANTA_DESCONOCIDA.", _cuerpo(r).get("codigo") == "PLANTA_DESCONOCIDA")
+        pedir("GET", f"/activos/{invalido['id']}", 404, "El activo rechazado no existe.")
+
+    if c.toca(6):
+        s.criterio(6, "Un activo duplicado devuelve 409 y conserva el original.")
+        r = pedir("POST", "/activos", 409, "Reintenta el mismo id con otra capacidad.", dict(panel, capacidadNominalKw=99))
+        despues = pedir("GET", ruta_panel, 200, "Lee el panel original.")
+        s.comprobar(escena, "DUPLICADO y el panel no cambia.",
+                    _cuerpo(r).get("codigo") == "DUPLICADO" and _cuerpo(alta) == _cuerpo(despues))
+
+    if c.toca(7):
+        s.criterio(7, "Cuerpos inválidos devuelven 400 con detalles y no se guardan.")
+        candidata = dict(planta, id=f"{prefijo}-INVALIDA")
+        activo = dict(panel, id=f"{prefijo}-INVALIDO")
+        casos = (
+            ("/plantas", "JSON mal formado", None, json.dumps(candidata)[:-1]),
+            ("/plantas", "Campo obligatorio ausente", {k: v for k, v in candidata.items() if k != "nombre"}, None),
+            ("/plantas", "Tipo fuera del enum", dict(candidata, tipo="nuclear"), None),
+            ("/plantas", "Campo extra", dict(candidata, color="rojo"), None),
+            ("/plantas", "Cuerpo mayor a 64 KiB", None, json.dumps(candidata) + " " * 65536),
+            ("/activos", "Capacidad nominal no positiva", dict(activo, capacidadNominalKw=0), None),
+        )
+        for ruta, descripcion, cuerpo, crudo in casos:
+            r = pedir("POST", ruta, 400, descripcion, cuerpo, crudo)
+            error = _cuerpo(r)
+            detalles = error.get("detalles") or []
+            s.comprobar(escena, f"{descripcion}: SOLICITUD_INVALIDA con campo y problema.",
+                        error.get("codigo") == "SOLICITUD_INVALIDA" and bool(detalles)
+                        and all(isinstance(d, dict) and d.get("campo") and d.get("problema") for d in detalles))
+        pedir("GET", f"/plantas/{candidata['id']}", 404, "La planta inválida no existe.")
+        pedir("GET", f"/activos/{activo['id']}", 404, "El activo inválido no existe.")
+
+    if c.toca(8):
+        s.criterio(8, "Los recursos se leen de inmediato y el resumen cuenta los activos.")
+        detalle = pedir("GET", ruta_planta, 200, "Consulta la planta.")
+        r = pedir("GET", ruta_panel, 200, "Consulta el panel.")
+        listado = pedir("GET", f"/activos?plantaId={prefijo}", 200, "Lista los activos de la planta.")
+        esperados = [panel, turbina, bateria] if c.toca(2) else [panel]
+        resumen = _cuerpo(detalle).get("resumen") or {}
+        s.comprobar(escena, "El detalle y listado incluyen los recursos y el resumen coincide.",
+                    _cuerpo(detalle).get("id") == prefijo and _cuerpo(r) == _cuerpo(alta)
+                    and set(_ids(listado)) == {a["id"] for a in esperados}
+                    and resumen.get("totalActivos") == len(esperados)
+                    and all(resumen.get("porTipo", {}).get(a["tipo"]) == 1 for a in esperados))
+
+    s.nota(f"Los recursos de demo usan el prefijo {prefijo}.")
+    s.pausa()
 
 
 def hu_05(c: Contexto) -> None:
@@ -1014,11 +1144,12 @@ def _borrar_pod(c: Contexto, e: str, k: infra.Kubectl, peticiones: int = 60) -> 
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
+    "03": hu_03,
     "05": hu_05,
     "07": hu_07,
     "08": hu_08,
 }
-PENDIENTES = ("03", "04", "06")
+PENDIENTES = ("04", "06")
 
 
 def _parser() -> argparse.ArgumentParser:
