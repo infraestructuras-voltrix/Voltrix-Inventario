@@ -1,0 +1,9 @@
+CPU: 12th Gen Intel(R) Core(TM) i5-12450H
+Núcleos: 8
+Hilos: 12
+RAM: 15Gi
+SO: Arch Linux
+Kernel: 7.3.6-arch1-2
+Go: go version go1.27.4-X:nodwarf5 linux/amd64
+PostgreSQL: PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+Fecha: 2026-12-09 21:30
