@@ -210,6 +210,7 @@ la demo carga ese entorno sola, y abre su propio `kubectl proxy`, así que no ha
 
 ```bash
 python -m scripts.demo.criterios --hu 08 --floci --solo 5,6   # 2/2 Ready, envFrom, escritura entre réplicas, borrado de un pod
+python -m scripts.demo.criterios --hu 06 --floci              # mismo lote con 1 y 4 workers, carrera entre las 2 réplicas
 infra/floci/evidencia.sh > infra/floci/EVIDENCIA.md
 ```
 
