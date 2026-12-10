@@ -2,7 +2,11 @@
 
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
+    python -m scripts.demo.criterios --hu 03               # HU-INV-03: registrar plantas y activos
+    python -m scripts.demo.criterios --hu 04               # HU-INV-04: consulta por lote
     python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
+    python -m scripts.demo.criterios --hu 06               # HU-INV-06: lotes en paralelo (compose)
+    python -m scripts.demo.criterios --hu 06 --floci       # HU-INV-06 en Floci, carrera entre réplicas
     python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
     python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
         --ssh ubuntu@inventario-voltrix.duckdns.org --ssh-llave llave.pem --floci
@@ -17,11 +21,14 @@ Códigos de salida: 0 todo ✓, 1 alguna comprobación ✗, 2 no se pudo ejecuta
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -37,7 +44,7 @@ import httpx
 
 from scripts.demo import estados, fiabilidad, infra
 from scripts.demo.configuracion import Configuracion, configuracion_de, crear_parser
-from scripts.demo.entorno import DockerLocal, Entorno
+from scripts.demo.entorno import ApiReconfigurable, BaseDeDatos, DockerLocal, Entorno
 from scripts.demo.equipos_falsos import (
     ClienteApi,
     EquipoFalso,
@@ -155,7 +162,7 @@ def _comprobar_error(c: Contexto, escena: str, r: Respuesta, codigo: str, que: s
         and bool(cuerpo.get("requestId"))
         and cuerpo.get("requestId") == cabecera
     )
-    c.salida.comprobar(escena, f"{que} → {r.estado} {codigo} con mensaje y requestId", completo and r.estado == {"SOLICITUD_INVALIDA": 400, "NO_ENCONTRADO": 404, "NO_DISPONIBLE": 503}[codigo])  # fmt: skip
+    c.salida.comprobar(escena, f"{que} → {r.estado} {codigo} con mensaje y requestId", completo and r.estado == {"SOLICITUD_INVALIDA": 400, "LOTE_FUERA_DE_RANGO": 400, "IDS_REPETIDOS": 400, "NO_ENCONTRADO": 404, "NO_DISPONIBLE": 503}[codigo])  # fmt: skip
 
 
 def _pagina_por_defecto(c: Contexto, escena: str, r: Respuesta, total: int) -> None:
@@ -458,6 +465,410 @@ def hu_02(c: Contexto) -> None:
                   "Dado que PostgreSQL no está disponible, cuando se consulta GET /activos o "
                   "GET /activos/{id}, entonces responde 503 NO_DISPONIBLE.",
                   [(rep, "/activos"), (tel, "/activos/PL-001-PS-07")])  # fmt: skip
+        s.pausa()
+
+
+def hu_03(c: Contexto) -> None:
+    s = c.salida
+    escena = "HU-INV-03"
+    s.escena(3, "Registrar plantas y activos", "Las altas se leen de inmediato en el catálogo.")
+    prefijo = f"DEMO-03-{uuid4().hex[:12]}"
+    planta = {"id": prefijo, "nombre": "Planta demo", "tipo": "hibrida", "clienteId": "CLI-DEMO"}
+    declarada = dict(planta, id=f"{prefijo}-FIJA", municipio="Jamundí", capacidadInstaladaKw=120.5)
+    panel = {"id": f"{prefijo}-P", "plantaId": prefijo, "tipo": "panel_solar", "capacidadNominalKw": 2.5}
+    turbina = dict(panel, id=f"{prefijo}-T", tipo="turbina", capacidadNominalKw=10)
+    bateria = dict(panel, id=f"{prefijo}-B", tipo="banco_baterias", capacidadNominalKw=30)
+    ruta_planta = f"/plantas/{prefijo}"
+    ruta_panel = f"/activos/{panel['id']}"
+
+    def pedir(
+        metodo: str, ruta: str, esperado: int, descripcion: str,
+        cuerpo: dict[str, Any] | None = None, crudo: str | None = None,
+    ) -> Respuesta:
+        s.solicitud("Operador de Voltrix", metodo, ruta, cuerpo)
+        if crudo is not None:
+            s.nota(f"Cuerpo crudo de {len(crudo)} bytes: {crudo[:80]!r}")
+        r = c.api.enviar(metodo, ruta, "equipo-1", cuerpo, contenido_crudo=crudo)
+        s.comprobar(escena, descripcion, s.respuesta(r, esperado, descripcion))
+        return r
+
+    def marca_valida(valor: Any) -> bool:
+        if not isinstance(valor, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", valor
+        ):
+            return False
+        try:
+            return datetime.fromisoformat(valor).tzinfo is not None
+        except ValueError:
+            return False
+
+    if c.toca(1):
+        s.criterio(1, "Alta de planta con 201, Location y creadoEn generado por el servidor.")
+        r = pedir("POST", "/plantas", 201, "Registra una planta con capacidad declarada.", declarada)
+        cuerpo = _cuerpo(r)
+        s.comprobar(escena, "Devuelve los campos enviados, Location y creadoEn RFC 3339.",
+                    all(cuerpo.get(k) == v for k, v in declarada.items())
+                    and r.cabeceras.get("location") == f"/plantas/{declarada['id']}"
+                    and marca_valida(cuerpo.get("creadoEn")))
+
+    if any(c.toca(n) for n in (2, 3, 4, 6, 8)):
+        pedir("POST", "/plantas", 201, "Prepara una planta sin capacidad declarada.", planta)
+
+    if c.toca(2):
+        s.criterio(2, "La capacidad omitida comienza en 0 y suma paneles y turbinas.")
+        inicial = pedir("GET", ruta_planta, 200, "Consulta la planta sin activos.")
+        s.comprobar(escena, "La capacidad inicial es 0 kW.", _cuerpo(inicial).get("capacidadInstaladaKw") == 0)
+        for activo in (turbina, bateria):
+            pedir("POST", "/activos", 201, f"Registra {activo['tipo']}.", activo)
+        alta = pedir("POST", "/activos", 201, "Registra el panel.", dict(panel, fechaInstalacion="2026-12-03"))
+        r = pedir("GET", ruta_planta, 200, "Consulta la capacidad con los tres tipos de activo.")
+        s.comprobar(escena, "2,5 kW del panel + 10 kW de la turbina = 12,5 kW.", _cuerpo(r).get("capacidadInstaladaKw") == 12.5)
+
+    if c.toca(3):
+        s.criterio(3, "Una planta duplicada devuelve 409 y conserva el registro original.")
+        antes = pedir("GET", ruta_planta, 200, "Lee el registro original.")
+        r = pedir("POST", "/plantas", 409, "Reintenta con el mismo id.", dict(planta, nombre="Otro nombre"))
+        despues = pedir("GET", ruta_planta, 200, "Vuelve a leer el registro original.")
+        s.comprobar(escena, "DUPLICADO y la planta conserva todos sus campos.",
+                    _cuerpo(r).get("codigo") == "DUPLICADO" and _cuerpo(antes) == _cuerpo(despues))
+
+    if c.toca(4):
+        s.criterio(4, "Alta de activo con estado operativo por defecto, 201 y Location.")
+    if not c.toca(2) and any(c.toca(n) for n in (4, 6, 8)):
+        alta = pedir("POST", "/activos", 201, "Registra el panel.", dict(panel, fechaInstalacion="2026-12-03"))
+    if c.toca(4):
+        cuerpo = _cuerpo(alta)
+        s.comprobar(escena, "El alta del panel devuelve datos, estado operativo, Location y actualizadoEn RFC 3339.",
+                    alta.estado == 201 and all(cuerpo.get(k) == v for k, v in panel.items())
+                    and cuerpo.get("fechaInstalacion") == "2026-12-03"
+                    and cuerpo.get("estado") == "operativo" and alta.cabeceras.get("location") == ruta_panel
+                    and marca_valida(cuerpo.get("actualizadoEn")))
+
+    if c.toca(5):
+        s.criterio(5, "Un activo de una planta inexistente devuelve 422 y no se guarda.")
+        invalido = dict(panel, id=f"{prefijo}-HUERFANO", plantaId=f"{prefijo}-AUSENTE")
+        r = pedir("POST", "/activos", 422, "Rechaza una planta desconocida.", invalido)
+        s.comprobar(escena, "Devuelve PLANTA_DESCONOCIDA.", _cuerpo(r).get("codigo") == "PLANTA_DESCONOCIDA")
+        pedir("GET", f"/activos/{invalido['id']}", 404, "El activo rechazado no existe.")
+
+    if c.toca(6):
+        s.criterio(6, "Un activo duplicado devuelve 409 y conserva el original.")
+        r = pedir("POST", "/activos", 409, "Reintenta el mismo id con otra capacidad.", dict(panel, capacidadNominalKw=99))
+        despues = pedir("GET", ruta_panel, 200, "Lee el panel original.")
+        s.comprobar(escena, "DUPLICADO y el panel no cambia.",
+                    _cuerpo(r).get("codigo") == "DUPLICADO" and _cuerpo(alta) == _cuerpo(despues))
+
+    if c.toca(7):
+        s.criterio(7, "Cuerpos inválidos devuelven 400 con detalles y no se guardan.")
+        candidata = dict(planta, id=f"{prefijo}-INVALIDA")
+        activo = dict(panel, id=f"{prefijo}-INVALIDO")
+        casos = (
+            ("/plantas", "JSON mal formado", None, json.dumps(candidata)[:-1]),
+            ("/plantas", "Campo obligatorio ausente", {k: v for k, v in candidata.items() if k != "nombre"}, None),
+            ("/plantas", "Tipo fuera del enum", dict(candidata, tipo="nuclear"), None),
+            ("/plantas", "Campo extra", dict(candidata, color="rojo"), None),
+            ("/plantas", "Cuerpo mayor a 64 KiB", None, json.dumps(candidata) + " " * 65536),
+            ("/activos", "Capacidad nominal no positiva", dict(activo, capacidadNominalKw=0), None),
+        )
+        for ruta, descripcion, cuerpo, crudo in casos:
+            r = pedir("POST", ruta, 400, descripcion, cuerpo, crudo)
+            error = _cuerpo(r)
+            detalles = error.get("detalles") or []
+            s.comprobar(escena, f"{descripcion}: SOLICITUD_INVALIDA con campo y problema.",
+                        error.get("codigo") == "SOLICITUD_INVALIDA" and bool(detalles)
+                        and all(isinstance(d, dict) and d.get("campo") and d.get("problema") for d in detalles))
+        pedir("GET", f"/plantas/{candidata['id']}", 404, "La planta inválida no existe.")
+        pedir("GET", f"/activos/{activo['id']}", 404, "El activo inválido no existe.")
+
+    if c.toca(8):
+        s.criterio(8, "Los recursos se leen de inmediato y el resumen cuenta los activos.")
+        detalle = pedir("GET", ruta_planta, 200, "Consulta la planta.")
+        r = pedir("GET", ruta_panel, 200, "Consulta el panel.")
+        listado = pedir("GET", f"/activos?plantaId={prefijo}", 200, "Lista los activos de la planta.")
+        esperados = [panel, turbina, bateria] if c.toca(2) else [panel]
+        resumen = _cuerpo(detalle).get("resumen") or {}
+        s.comprobar(escena, "El detalle y listado incluyen los recursos y el resumen coincide.",
+                    _cuerpo(detalle).get("id") == prefijo and _cuerpo(r) == _cuerpo(alta)
+                    and set(_ids(listado)) == {a["id"] for a in esperados}
+                    and resumen.get("totalActivos") == len(esperados)
+                    and all(resumen.get("porTipo", {}).get(a["tipo"]) == 1 for a in esperados))
+
+    # Sin borrarlos, --hu todas dejaría 3 activos de más y HU-08 vería un total distinto de 1270.
+    if c.entorno.disponible:
+        c.entorno.sql(f"""
+            BEGIN;
+            DELETE FROM activos WHERE planta_id LIKE '{prefijo}%';
+            DELETE FROM plantas WHERE id LIKE '{prefijo}%';
+            COMMIT;
+        """)
+        s.nota(f"Los recursos de demo ({prefijo}*) se borraron de la BD al terminar.")
+    else:
+        s.nota(f"Los recursos de demo usan el prefijo {prefijo}; sin acceso a la BD quedan en el catálogo.")
+    s.pausa()
+
+
+# ---------------------------------------------------------------------------------------------
+# HU-INV-04 · Validar un lote de activos en una sola llamada
+# ---------------------------------------------------------------------------------------------
+RUTA_CONSULTA = "/activos/consulta"
+MAX_IDS_CONSULTA = 200  # domain.MaxIDsConsulta
+# Línea de log de PostgreSQL (log_line_prefix por defecto «%m [%p] »): fecha, hora y zona.
+_INICIO_LOG_PG = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
+def _resumir_ids(cuerpo: Any) -> Any:
+    """Para mostrar: un lote largo se resume en cantidad, primero y último."""
+    ids = cuerpo.get("ids") if isinstance(cuerpo, dict) else None
+    if isinstance(ids, list) and len(ids) > 12:
+        return {**cuerpo, "ids": f"[{len(ids)} ids: {ids[0]}, {ids[1]} … {ids[-1]}]"}
+    return cuerpo
+
+
+def _curl_lote(c: Contexto, quien: EquipoFalso, cuerpo: Any) -> None:
+    datos = json.dumps(_resumir_ids(cuerpo), ensure_ascii=False)
+    c.salida.comando(
+        f'curl -s -X POST "$DEMO_URL{RUTA_CONSULTA}" \\\n  -H "X-Equipo-Consumidor: {quien.codigo}" '
+        f"\\\n  -H 'Content-Type: application/json' -d '{datos}'",
+        "curl equivalente",
+    )
+
+
+def _pedir_lote(
+    c: Contexto, quien: EquipoFalso, cuerpo: Any, esperado: int, significado: str
+) -> tuple[Respuesta, bool]:
+    """POST /activos/consulta con el curl equivalente; un lote largo se muestra resumido."""
+    _curl_lote(c, quien, cuerpo)
+    c.salida.solicitud(quien.etiqueta, "POST", RUTA_CONSULTA, _resumir_ids(cuerpo))
+    r = c.api.enviar("POST", RUTA_CONSULTA, quien.codigo, cuerpo)
+    return r, c.salida.respuesta(r, esperado, significado)
+
+
+def _encontrados(r: Respuesta) -> list[str]:
+    lista = _cuerpo(r).get("encontrados")
+    return [str(a.get("id")) for a in lista] if isinstance(lista, list) else []
+
+
+def _desconocidos(r: Respuesta) -> list[str]:
+    lista = _cuerpo(r).get("desconocidos")
+    return [str(x) for x in lista] if isinstance(lista, list) else []
+
+
+def _ids_existentes(c: Contexto, cuantos: int) -> list[str]:
+    """Ids reales del catálogo (sin mostrar la petición), en un orden distinto al de la BD."""
+    r = c.api.enviar("GET", f"/activos?limit={cuantos}", "equipo-1")
+    ids = _ids(r)
+    # Intercalados desde los extremos: el orden pedido no coincide con el de la llave primaria,
+    # así se nota si la API devolviera los activos en el orden de PostgreSQL.
+    return [ids[i // 2] if i % 2 == 0 else ids[-(i // 2) - 1] for i in range(len(ids))]
+
+
+def _entradas_log_pg(texto: str) -> list[str]:
+    """Une las líneas de continuación (la consulta ocupa varias) en una entrada por mensaje."""
+    entradas: list[str] = []
+    for linea in texto.splitlines():
+        linea = linea.split("| ", 1)[1] if "| " in linea[:40] else linea
+        if _INICIO_LOG_PG.match(linea) or not entradas:
+            entradas.append(linea)
+        else:
+            entradas[-1] += " " + linea.strip()
+    return entradas
+
+
+def _consultas_entre_marcas(texto: str, inicio: str, fin: str) -> list[str] | None:
+    """Las sentencias ejecutadas por la API entre dos marcas de psql (None si falta alguna)."""
+    entradas = _entradas_log_pg(texto)
+    posiciones = [i for i, e in enumerate(entradas) if inicio in e or fin in e]
+    if len(posiciones) < 2:
+        return None
+    entre = entradas[posiciones[0] + 1 : posiciones[-1]]
+    return [e.split("LOG:", 1)[1].strip() for e in entre if "LOG:  execute" in e or "LOG:  statement" in e]
+
+
+def _contar_consultas(c: Contexto, quien: EquipoFalso, e: str, ids: list[str]) -> Respuesta | None:
+    """Activa log_statement=all un momento, envía el lote y cuenta las consultas entre marcas."""
+    s = c.salida
+    marca = uuid4().hex[:8]
+    inicio, fin = f"hu04-inicio-{marca}", f"hu04-fin-{marca}"
+    desde = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    s.nota("Se activa log_statement = 'all' en PostgreSQL solo durante esta petición (ALTER SYSTEM")
+    s.nota("y pg_reload_conf, sin reiniciar) y se marca el log antes y después con psql.")
+    s.comando(c.entorno.texto_sql("ALTER SYSTEM SET log_statement = 'all'; SELECT pg_reload_conf();"), "Activar el log de sentencias")  # fmt: skip
+    r: Respuesta | None = None
+    try:
+        c.sql("ALTER SYSTEM SET log_statement = 'all';\nSELECT pg_reload_conf();")
+        c.dormir(1)  # el SIGHUP llega a las conexiones del pool antes de su próxima consulta
+        c.sql(f"SELECT '{inicio}';")
+        r, _ = _pedir_lote(c, quien, {"ids": ids}, 200, f"Lote de {len(ids)} ids que existen.")
+        c.sql(f"SELECT '{fin}';")
+        consultas = None
+        for _ in range(10):  # docker compose logs puede tardar un instante en tener la marca final
+            consultas = _consultas_entre_marcas(c.entorno.registros_bd(desde), inicio, fin)
+            if consultas is not None:
+                break
+            c.dormir(0.5)
+    except (OSError, RuntimeError, TimeoutExpired) as error:
+        s.comprobar(e, f"No se pudo leer el log de PostgreSQL: {error}", False)
+        return r
+    finally:
+        s.comando(c.entorno.texto_sql("ALTER SYSTEM RESET log_statement; SELECT pg_reload_conf();"), "Restaurar la configuración")  # fmt: skip
+        try:
+            c.sql("ALTER SYSTEM RESET log_statement;\nSELECT pg_reload_conf();")
+        except RuntimeError as error:
+            s.comprobar(e, f"No se pudo restaurar log_statement: {error}", False)
+    s.comando(c.entorno.texto("logs", "--no-color", "--since", desde, "db"), "Log de PostgreSQL entre las marcas")  # fmt: skip
+    if consultas is None:
+        s.comprobar(e, "el log de PostgreSQL tiene las dos marcas de la corrida", False)
+        return r
+    s.evidencia(f"Sentencias de la API entre {inicio} y {fin}", [x[:150] for x in consultas] or ["(ninguna)"])  # fmt: skip
+    a_activos = [x for x in consultas if "activos" in x.lower()]
+    texto = f"PostgreSQL registró {len(a_activos)} consulta(s) a activos para {len(ids)} ids (se esperaba 1, con id = ANY($1))"  # fmt: skip
+    s.comprobar(e, texto, len(a_activos) == 1 and "any($1)" in a_activos[0].lower().replace(" ", ""))
+    return r
+
+
+def _registro_api(c: Contexto, e: str, request_id: str) -> list[dict[str, Any]] | None:
+    """La línea de log de la API para un requestId: del compose local o de la EC2 por --ssh."""
+    s = c.salida
+    if c.entorno.disponible:
+        s.comando(c.entorno.texto("logs", "--no-color", "--tail", "2000", "api"), "Registros de la API")
+        for _ in range(10):
+            try:
+                registros = fiabilidad.registros_peticion(c.entorno.registros(), {request_id})
+            except (OSError, TimeoutExpired) as error:
+                s.comprobar(e, f"No se pudieron leer los logs de la API: {error}", False)
+                return None
+            if registros:
+                return registros
+            c.dormir(0.5)
+        return []
+    if c.ssh is not None:
+        texto = _ssh(c, e, "logs de la API en la EC2", c.ssh.cmd_logs_api())
+        return None if texto is None else fiabilidad.registros_peticion(texto, {request_id})
+    s.omitir(e, "leer el log de la API", f"{c.entorno.motivo}; contra la EC2 use --ssh usuario@host")
+    return None
+
+
+def hu_04(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-04 · Validar un lote de activos en una sola llamada")
+    s.nota("Como API de Telemetría requiero validar los activos de un lote de lecturas en una")
+    s.nota("sola llamada, sin una petición HTTP por sensor, y descartar los que no existen.")
+    if not c.entorno.disponible:
+        s.nota(f"Sin el docker compose local se omite la evidencia en BD y logs ({c.entorno.motivo}).")
+    # Fuera de local, los criterios 1 a 6 van como equipo-1 para no mezclarse con las llamadas
+    # reales de Telemetría (equipo-2) que sirven de evidencia de integración (T-INV-11). El
+    # criterio 7 sí necesita equipo-2: su línea se reconoce por el requestId de la corrida.
+    quien: EquipoFalso = c.telemetria if c.entorno.disponible else EquipoFalso("Inventario", "equipo-1", c.api, s)  # fmt: skip
+    s.nota(f"Los criterios 1 a 6 se envían como {quien.etiqueta}.")
+
+    if c.toca(1):
+        e = "HU-04 · Criterio 1"
+        s.criterio(1, "Dado un lote de 1 a 200 ids únicos que existen, cuando Telemetría envía POST "
+                   "/activos/consulta, entonces responde 200 con encontrados en el mismo orden de ids "
+                   "y desconocidos: [].")  # fmt: skip
+        ids = ["PL-002-TB-01", "PL-001-PS-07", "PL-003-PS-01", "PL-001-BB-01"]
+        r, ok = _pedir_lote(c, quien, {"ids": ids}, 200, "Cuatro activos de la semilla, en un orden que no es el alfabético.")  # fmt: skip
+        s.comprobar(e, f"encontrados = {_encontrados(r)} (mismo orden que ids)", ok and _encontrados(r) == ids)  # fmt: skip
+        s.comprobar(e, f"desconocidos = {_desconocidos(r)} (se esperaba [])", ok and _cuerpo(r).get("desconocidos") == [])  # fmt: skip
+        completos = all(set(a) >= {"id", "plantaId", "tipo", "estado", "capacidadNominalKw", "actualizadoEn"} for a in _cuerpo(r).get("encontrados") or [{}])  # fmt: skip
+        s.comprobar(e, "cada activo viene completo (id, plantaId, tipo, estado, capacidadNominalKw, actualizadoEn)", ok and completos)  # fmt: skip
+        r, ok = _pedir_lote(c, quien, {"ids": ["PL-001-PS-07"]}, 200, "El mínimo: un solo id.")
+        s.comprobar(e, "un lote de 1 id → 200 con ese activo", ok and _encontrados(r) == ["PL-001-PS-07"])
+        c.evidencia_sql(e, "los activos del lote", "select count(*) from activos where id = any(array['PL-002-TB-01','PL-001-PS-07','PL-003-PS-01','PL-001-BB-01'])", "4")  # fmt: skip
+        s.pausa()
+
+    if c.toca(2):
+        e = "HU-04 · Criterio 2"
+        s.criterio(2, "Dado un lote mixto, cuando se consulta, entonces responde 200: los existentes van "
+                   "en encontrados y los inexistentes en desconocidos, ambos en el orden pedido; un id "
+                   "desconocido no produce error.")  # fmt: skip
+        ids = ["PL-999-PS-01", "PL-001-PS-07", "PL-998-TB-09", "PL-002-TB-01", "PL-001-PS-99"]
+        r, ok = _pedir_lote(c, quien, {"ids": ids}, 200, "Lecturas de activos reales mezcladas con activos que no existen.")  # fmt: skip
+        s.comprobar(e, f"encontrados = {_encontrados(r)}", ok and _encontrados(r) == ["PL-001-PS-07", "PL-002-TB-01"])  # fmt: skip
+        s.comprobar(e, f"desconocidos = {_desconocidos(r)}", ok and _desconocidos(r) == ["PL-999-PS-01", "PL-998-TB-09", "PL-001-PS-99"])  # fmt: skip
+        r, ok = _pedir_lote(c, quien, {"ids": ["PL-999-PS-01", "PL-999-PS-02"]}, 200, "Ninguno existe: sigue siendo 200.")  # fmt: skip
+        s.comprobar(e, "todos desconocidos → 200 con encontrados: [] y los dos en desconocidos", ok and _cuerpo(r).get("encontrados") == [] and _desconocidos(r) == ["PL-999-PS-01", "PL-999-PS-02"])  # fmt: skip
+        c.evidencia_sql(e, "los ids del lote que existen", "select string_agg(id, ',' order by id) from activos where id = any(array['PL-999-PS-01','PL-001-PS-07','PL-998-TB-09','PL-002-TB-01','PL-001-PS-99'])", "PL-001-PS-07,PL-002-TB-01")  # fmt: skip
+        s.pausa()
+
+    if c.toca(3):
+        e = "HU-04 · Criterio 3"
+        s.criterio(3, "Dado un lote vacío o con más de 200 ids, cuando se envía, entonces responde 400 "
+                   "LOTE_FUERA_DE_RANGO.")  # fmt: skip
+        for ids, que in (([], "lote vacío"), ([f"HU04-{i:03d}" for i in range(MAX_IDS_CONSULTA + 1)], "201 ids")):  # fmt: skip
+            r, _ = _pedir_lote(c, quien, {"ids": ids}, 400, f"Rechazado: {que}.")
+            _comprobar_error(c, e, r, "LOTE_FUERA_DE_RANGO", que)
+        s.pausa()
+
+    if c.toca(4):
+        e = "HU-04 · Criterio 4"
+        s.criterio(4, "Dado un lote con ids repetidos, cuando se envía, entonces responde 400 "
+                   "IDS_REPETIDOS con detalles que indican cuáles se repiten.")  # fmt: skip
+        ids = ["PL-001-PS-07", "PL-002-TB-01", "PL-001-PS-07", "PL-003-PS-01", "PL-002-TB-01"]
+        r, _ = _pedir_lote(c, quien, {"ids": ids}, 400, "Dos ids aparecen dos veces.")
+        _comprobar_error(c, e, r, "IDS_REPETIDOS", "ids repetidos")
+        detalles = _cuerpo(r).get("detalles") or []
+        textos = [f"{d.get('campo')}: {d.get('problema')}" for d in detalles if isinstance(d, dict)]
+        s.evidencia("detalles", textos or ["(sin detalles)"])
+        s.comprobar(e, "detalles señala ids[2] (PL-001-PS-07) e ids[4] (PL-002-TB-01)", [d.get("campo") for d in detalles if isinstance(d, dict)] == ["ids[2]", "ids[4]"] and "PL-001-PS-07" in textos[0] and "PL-002-TB-01" in textos[1])  # fmt: skip
+        s.pausa()
+
+    if c.toca(5):
+        e = "HU-04 · Criterio 5"
+        s.criterio(5, "Dado un cuerpo inválido (sin ids, ids que no es arreglo, un id fuera del patrón "
+                   "^[A-Za-z0-9_-]{1,64}$ o campos extra), cuando se envía, entonces responde 400 "
+                   "SOLICITUD_INVALIDA.")  # fmt: skip
+        casos: list[tuple[Any, str]] = [
+            ({}, "sin ids"),
+            ({"ids": "PL-001-PS-07"}, "ids no es un arreglo"),
+            ({"ids": ["PL-001-PS-07", "PL 001"]}, "id con un espacio"),
+            ({"ids": ["x" * 65]}, "id de 65 caracteres"),
+            ({"ids": ["PL-001-PS-07"], "extra": True}, "campo extra"),
+        ]
+        for cuerpo, que in casos:
+            r, _ = _pedir_lote(c, quien, cuerpo, 400, f"Rechazado: {que}.")
+            _comprobar_error(c, e, r, "SOLICITUD_INVALIDA", que)
+        s.pausa()
+
+    if c.toca(6):
+        e = "HU-04 · Criterio 6"
+        s.criterio(6, "Dado un lote de 200 ids, cuando se consulta, entonces Inventario hace una sola "
+                   "consulta a PostgreSQL (WHERE id = ANY($1)), no una por id, y responde en menos de "
+                   "1 s en local.")  # fmt: skip
+        ids = _ids_existentes(c, MAX_IDS_CONSULTA)
+        if len(ids) != MAX_IDS_CONSULTA:
+            s.comprobar(e, f"se obtuvieron {len(ids)} ids del catálogo (se necesitan 200)", False)
+        else:
+            if c.entorno.disponible:
+                r = _contar_consultas(c, quien, e, ids)
+            else:
+                s.omitir(e, "contar las consultas en el log de PostgreSQL", c.entorno.motivo)
+                r, _ = _pedir_lote(c, quien, {"ids": ids}, 200, f"Lote de {len(ids)} ids que existen.")
+            if r is not None:
+                s.comprobar(e, "los 200 vuelven en encontrados, en el orden pedido", r.estado == 200 and _encontrados(r) == ids)  # fmt: skip
+                s.comprobar(e, f"respondió en {r.ms:.0f} ms (menos de 1000 ms)", r.estado == 200 and r.ms < 1000)  # fmt: skip
+        s.pausa()
+
+    if c.toca(7):
+        e = "HU-04 · Criterio 7"
+        s.criterio(7, "Dado que la petición trae X-Equipo-Consumidor: equipo-2, cuando se procesa, "
+                   "entonces el log de Inventario registra la llamada con ese equipo y el requestId "
+                   "devuelto.")  # fmt: skip
+        id_ = str(uuid4())
+        _curl_lote(c, c.telemetria, {"ids": ["PL-001-PS-07"]})
+        c.salida.comando(f'  -H "X-Request-Id: {id_}"', "con su propio identificador")
+        r = c.api.enviar("POST", RUTA_CONSULTA, c.telemetria.codigo, {"ids": ["PL-001-PS-07"]}, request_id=id_)  # fmt: skip
+        s.respuesta(r, 200, f"Telemetría envía su propio X-Request-Id: {id_}")
+        devuelto = r.cabeceras.get("x-request-id", "")
+        s.comprobar(e, f"la respuesta devuelve X-Request-Id {devuelto}", r.estado == 200 and devuelto == id_)  # fmt: skip
+        registros = _registro_api(c, e, id_)
+        if registros is not None:
+            s.evidencia("Línea de log de esta petición", [json.dumps(x, ensure_ascii=False) for x in registros] or ["(no apareció)"])  # fmt: skip
+            s.comprobar(e, "una línea JSON con POST /activos/consulta, estado 200, equipo equipo-2 y ese requestId", (
+                len(registros) == 1 and registros[0].get("metodo") == "POST"
+                and registros[0].get("ruta") == RUTA_CONSULTA and registros[0].get("estado") == 200
+                and registros[0].get("equipo") == "equipo-2" and registros[0].get("requestId") == id_
+            ))  # fmt: skip
         s.pausa()
 
 
@@ -1010,15 +1421,291 @@ def _borrar_pod(c: Contexto, e: str, k: infra.Kubectl, peticiones: int = 60) -> 
 
 
 # ---------------------------------------------------------------------------------------------
+# HU-INV-06 · Lotes de estado en paralelo sin perder consistencia
+# ---------------------------------------------------------------------------------------------
+WORKERS_COMPARADOS = (1, 8)
+# Floci: PostgreSQL con max_connections=10 (20-postgres.yaml) compartido por 2 réplicas, y la
+# API exige WORKERS ≤ DB_MAX_CONEXIONES. Con 8 serían 2 × 8 = 16 conexiones; con 4, 2 × 4 = 8.
+WORKERS_COMPARADOS_FLOCI = (1, 4)
+VARIABLES_WORKERS = ("WORKERS", "DB_MAX_CONEXIONES")
+TAMANO_LOTE_HU_06 = 100  # el máximo del contrato
+# La carrera: el evento nuevo y uno más viejo sobre el mismo activo, en lotes distintos.
+NUEVO, VIEJO = ("en_mantenimiento", estados.POSTERIOR), ("fuera_de_servicio", "2026-11-29T14:00:30Z")
+# Ronda → cuál sale primero; "a la vez" los suelta juntos con una barrera.
+ORDENES = ("viejo primero", "nuevo primero", "a la vez", "viejo primero", "nuevo primero", "a la vez")
+RETRASO_S = 0.3
+
+
+def _lote_hu_06(ids: list[str]) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+    """Estados iniciales, cambios y resultados esperados de un lote de 100 que usa los seis
+    resultados posibles (el último id no existe en el catálogo)."""
+    inicial, posterior, anterior = estados.INICIAL, estados.POSTERIOR, estados.ANTERIOR
+    plantilla = [  # (estado inicial, estado pedido, marca, resultado)
+        ("operativo", "en_mantenimiento", posterior, "actualizado"),
+        ("operativo", "operativo", inicial, "sin_cambios"),
+        ("operativo", "fuera_de_servicio", anterior, "anterior"),
+        ("operativo", "en_mantenimiento", inicial, "conflicto"),
+        ("fuera_de_servicio", "operativo", posterior, "transicion_invalida"),
+        ("operativo", "fuera_de_servicio", posterior, "actualizado"),
+    ]
+    filas = [plantilla[i % len(plantilla)] for i in range(len(ids) - 1)]
+    cambios = [estados.cambio(id_, f[1], f[2]) for id_, f in zip(ids, filas)]
+    cambios.append(estados.cambio(ids[-1], "en_mantenimiento", posterior))
+    return [f[0] for f in filas], cambios, [f[3] for f in filas] + ["desconocido"]
+
+
+def _destino_hu_06(c: Contexto) -> tuple[BaseDeDatos | None, ApiReconfigurable | None, str]:
+    """La base de datos y el reinicio de la API que corresponden a la URL de la demo."""
+    if c.kubectl is not None and "/services/inventario" in c.config.url:
+        motivo = c.kubectl.disponible()
+        if motivo:
+            return None, None, motivo
+        return infra.PostgresFloci(), c.kubectl, "Floci (2 réplicas detrás del Service)"
+    if isinstance(c.entorno, DockerLocal) and c.entorno.disponible:
+        return c.entorno, c.entorno, "docker compose local"
+    if c.entorno.disponible:  # pruebas: un entorno en proceso
+        return c.entorno, None, "entorno de pruebas"
+    return None, None, c.entorno.motivo
+
+
+def hu_06(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-06 · Lotes de estado en paralelo sin perder consistencia")
+    s.nota("Como Voltrix requiero que los lotes de estado se procesen en paralelo sin perder")
+    s.nota("consistencia: el resultado no depende del número de workers ni del orden de llegada.")
+    bd, api, donde = _destino_hu_06(c)
+    if bd is None:
+        s.comprobar("HU-INV-06", f"Se requiere la base de datos de la API (compose local o --floci): {donde}", False)  # fmt: skip
+        return
+    s.nota(f"API y base de datos: {donde}.")
+    try:
+        if c.toca(1) or c.toca(4):
+            _secuencial_vs_paralelo(c, bd, api)
+        if c.toca(2):
+            _carrera_hu_06(c, bd, 2, "HU-06 · Criterio 2", c.api, c.api, "la API")
+        if c.toca(3):
+            _carrera_entre_replicas(c, bd)
+    except (KeyError, RuntimeError, ValueError, httpx.HTTPError) as error:
+        s.comprobar("HU-INV-06", f"Evidencia en PostgreSQL: {error}", False)
+    if c.toca(5):
+        _error_transitorio(c)
+    if c.toca(6) or c.toca(7):
+        s.criterio(6, "Benchmark 1k/10k/50k × 1/2/4/8/16 workers y explicación del punto de saturación (7).")  # fmt: skip
+        s.omitir("HU-06 · Criterios 6 y 7", "speedup y saturación", "los mide el benchmark: benchmarks/RESULTADOS.md (T-INV-05)")  # fmt: skip
+        s.pausa()
+
+
+def _foto(bd: BaseDeDatos, planta: str) -> list[list[str]]:
+    return bd.sql(
+        "SELECT id, estado, to_char(actualizado_en AT TIME ZONE 'UTC', "
+        """'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM activos """
+        f"WHERE planta_id = '{planta}' ORDER BY id"
+    )
+
+
+def _huella(valor: Any) -> str:
+    return hashlib.sha256(json.dumps(valor, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _secuencial_vs_paralelo(c: Contexto, bd: BaseDeDatos, api: ApiReconfigurable | None) -> None:
+    s = c.salida
+    comparados = WORKERS_COMPARADOS_FLOCI if isinstance(api, infra.Kubectl) else WORKERS_COMPARADOS
+    s.criterio(1, f"El mismo lote con {comparados[0]} worker y con {comparados[1]} workers → resultados, "
+                  "resumen y estado final en la base de datos idénticos.")  # fmt: skip
+    if comparados != WORKERS_COMPARADOS:
+        s.nota("En Floci se compara 1 contra 4: PostgreSQL acepta 10 conexiones y las 2 réplicas "
+               "abren hasta DB_MAX_CONEXIONES cada una (2 × 8 = 16 no cabe; 2 × 4 = 8 sí).")  # fmt: skip
+    if api is None:
+        s.omitir("HU-06 · Criterio 1", "reiniciar la API con otro número de workers", "este entorno no permite reiniciar la API")  # fmt: skip
+        return
+    originales = api.variables_api(VARIABLES_WORKERS)
+    s.nota("Configuración actual de la API: " + ", ".join(f"{k}={v or 'por defecto'}" for k, v in originales.items()))  # fmt: skip
+    total = TAMANO_LOTE_HU_06 - 1
+    with estados.activos_de_prueba(bd, ["operativo"] * total, historia="06") as (planta, ids):
+        iniciales, cambios, esperados = _lote_hu_06(ids)
+        fuera = ", ".join(f"'{id_}'" for id_, e in zip(ids, iniciales) if e == "fuera_de_servicio")
+        reponer = (f"UPDATE activos SET estado = CASE WHEN id IN ({fuera}) THEN 'fuera_de_servicio' "
+                   f"ELSE 'operativo' END, actualizado_en = '{estados.INICIAL}' WHERE planta_id = '{planta}'")  # fmt: skip
+        s.nota(f"Catálogo de prueba: planta {planta} con {total} activos; el lote trae {len(cambios)} cambios (uno con id inexistente).")  # fmt: skip
+        s.evidencia("Primeros cambios del lote", [json.dumps(x, ensure_ascii=False) for x in cambios[:6]] + ["…"])  # fmt: skip
+        corridas: dict[int, dict[str, Any]] = {}
+        try:
+            for workers in comparados:
+                variables = {"WORKERS": str(workers), "DB_MAX_CONEXIONES": str(max(workers, 4))}
+                s.comando(api.texto_reiniciar(variables), f"Reiniciar la API con {workers} worker(s)")
+                if not api.reiniciar_api(variables):
+                    s.comprobar("HU-06 · Criterio 1", f"la API reinició con WORKERS={workers}", False)
+                    return
+                bd.sql(reponer)  # el mismo catálogo en cada corrida
+                s.comando(bd.texto_sql(reponer), "Mismo catálogo de partida")
+                s.solicitud(c.telemetria.etiqueta, "POST", estados.RUTA, {"cambios": f"[{len(cambios)} cambios]"})  # fmt: skip
+                r = c.api.enviar("POST", estados.RUTA, c.telemetria.codigo, {"cambios": cambios})
+                cuerpo = estados.cuerpo(r)
+                s.linea(f"   ◀ {r.estado}  ({r.ms:.0f} ms)  workers={cuerpo.get('workers')} duracionMs={cuerpo.get('duracionMs')}")  # fmt: skip
+                corridas[workers] = {
+                    "r": r, "cuerpo": cuerpo, "foto": _foto(bd, planta),
+                    "correcto": estados.lote_coincide(r, cambios, esperados),
+                }  # fmt: skip
+        finally:
+            s.comando(api.texto_reiniciar(originales), "Devolver la API a su configuración")
+            if not api.reiniciar_api(originales):
+                s.comprobar("HU-06 · Criterio 1", "la API volvió a su configuración original", False)
+    if len(corridas) < len(comparados):
+        return
+
+    uno, ocho = (corridas[w] for w in comparados)
+    filas = [("", *(f"WORKERS={w}" for w in comparados))]
+    filas.append(("HTTP", *(str(x["r"].estado) for x in (uno, ocho))))
+    filas.append(("workers (respuesta)", *(str(x["cuerpo"].get("workers")) for x in (uno, ocho))))
+    filas.append(("duracionMs", *(str(x["cuerpo"].get("duracionMs")) for x in (uno, ocho))))
+    for tipo in estados.TIPOS_RESULTADO:
+        filas.append((f"resumen.{tipo}", *(str((x["cuerpo"].get("resumen") or {}).get(tipo)) for x in (uno, ocho))))  # fmt: skip
+    filas.append(("huella de resultados", *(_huella(x["cuerpo"].get("resultados")) for x in (uno, ocho))))
+    filas.append(("huella de la BD final", *(_huella(x["foto"]) for x in (uno, ocho))))
+    ancho = max(len(f[0]) for f in filas)
+    s.evidencia("Comparación lado a lado (huella = sha256 de los resultados o de las filas)",
+                [f"{f[0]:<{ancho}}  {f[1]:>14}  {f[2]:>14}" for f in filas])  # fmt: skip
+    if c.toca(1):
+        e = "HU-06 · Criterio 1"
+        s.comprobar(e, "cada corrida responde 200 con los resultados esperados, en orden", uno["correcto"] and ocho["correcto"])  # fmt: skip
+        s.comprobar(e, f"mismos resultados y mismo resumen con {comparados[0]} y con {comparados[1]} workers", (
+            uno["cuerpo"].get("resultados") == ocho["cuerpo"].get("resultados")
+            and uno["cuerpo"].get("resumen") == ocho["cuerpo"].get("resumen")
+        ))
+        s.comprobar(e, f"mismo estado final en PostgreSQL ({len(uno['foto'])} filas)", uno["foto"] == ocho["foto"] and bool(uno["foto"]))  # fmt: skip
+        s.pausa()
+    if c.toca(4):
+        e = "HU-06 · Criterio 4"
+        s.criterio(4, "`workers` = min(WORKERS, tamaño del lote) y `duracionMs` > 0.")
+        for w, x in zip(comparados, (uno, ocho)):
+            esperado = min(w, len(cambios))
+            s.comprobar(e, f"WORKERS={w}: workers={x['cuerpo'].get('workers')} (se esperaba {esperado}), duracionMs={x['cuerpo'].get('duracionMs')}",  # fmt: skip
+                        x["cuerpo"].get("workers") == esperado and (x["cuerpo"].get("duracionMs") or 0) > 0)  # fmt: skip
+        s.nota("El pool no supera su límite: la API no arranca si WORKERS > DB_MAX_CONEXIONES (app/core/config.go).")  # fmt: skip
+        s.pausa()
+
+
+def _carrera_hu_06(
+    c: Contexto, bd: BaseDeDatos, numero: int, e: str,
+    cliente_nuevo: ClienteApi, cliente_viejo: ClienteApi, quien: str,
+    clientes_por_ronda: Callable[[int], tuple[ClienteApi, ClienteApi, str]] | None = None,
+) -> None:  # fmt: skip
+    """Dos lotes con el mismo activo: uno con el evento nuevo y otro con uno más viejo."""
+    s = c.salida
+    if numero == 2:
+        s.criterio(2, "Dos lotes concurrentes sobre el mismo activo → queda el evento válido más "
+                      "reciente, sin importar el orden de llegada.")  # fmt: skip
+    s.evidencia("Los dos lotes de cada ronda (un activo propio por ronda, operativo desde las 14:00:00Z)", [
+        f"nuevo: {NUEVO[0]} @ {NUEVO[1]}", f"viejo: {VIEJO[0]} @ {VIEJO[1]}",
+        f"orden de salida por ronda: {', '.join(ORDENES)} (retraso {RETRASO_S}s)",
+    ])  # fmt: skip
+    with estados.activos_de_prueba(bd, ["operativo"] * len(ORDENES), historia="06") as (planta, ids):
+        filas, correcto, viejo_aplicado = [], True, 0
+        for ronda, (id_, orden) in enumerate(zip(ids, ORDENES), start=1):
+            nuevo_c, viejo_c, ruta_txt = (clientes_por_ronda(ronda) if clientes_por_ronda
+                                          else (cliente_nuevo, cliente_viejo, quien))  # fmt: skip
+            barrera = threading.Barrier(2)
+            respuestas: dict[str, Respuesta] = {}
+
+            def enviar(nombre: str, cliente: ClienteApi, estado: str, marca: str, espera: float) -> None:  # noqa: E501
+                barrera.wait()
+                time.sleep(espera)
+                respuestas[nombre] = cliente.enviar("POST", estados.RUTA, c.telemetria.codigo,
+                                                    {"cambios": [estados.cambio(id_, estado, marca)]})  # fmt: skip
+
+            hilos = [
+                threading.Thread(target=enviar, args=("nuevo", nuevo_c, *NUEVO, RETRASO_S if orden == "viejo primero" else 0)),  # fmt: skip
+                threading.Thread(target=enviar, args=("viejo", viejo_c, *VIEJO, RETRASO_S if orden == "nuevo primero" else 0)),  # fmt: skip
+            ]
+            for h in hilos:
+                h.start()
+            for h in hilos:
+                h.join(30)
+            res = {k: (estados.resultados(v) or [{}])[0].get("resultado") for k, v in respuestas.items()}
+            final = bd.sql(
+                "SELECT estado, to_char(actualizado_en AT TIME ZONE 'UTC', "
+                f"""'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM activos WHERE id = '{id_}'"""
+            )  # fmt: skip
+            ok = (final == [[NUEVO[0], NUEVO[1]]] and res.get("nuevo") == "actualizado"
+                  and res.get("viejo") in ("actualizado", "anterior"))  # fmt: skip
+            viejo_aplicado += res.get("viejo") == "actualizado"
+            correcto &= ok
+            filas.append(f"ronda {ronda} · {orden:<13} · {ruta_txt:<22} · viejo → {res.get('viejo')!s:<11} · nuevo → {res.get('nuevo')!s:<11} · BD: {' @ '.join(final[0]) if final else '?'} {'✓' if ok else '✗'}")  # fmt: skip
+        consulta = f"SELECT id, estado, actualizado_en FROM activos WHERE planta_id = '{planta}' ORDER BY id"
+        s.comando(bd.texto_sql(consulta), "Evidencia en la base de datos (una fila por ronda)")
+        s.evidencia("Resultado de cada ronda", filas)
+    s.nota(f"En {viejo_aplicado} de {len(ORDENES)} rondas el lote viejo llegó primero y se aplicó; "
+           "el nuevo lo reemplazó después. En las demás el viejo respondió «anterior».")  # fmt: skip
+    s.comprobar(e, f"en las {len(ORDENES)} rondas queda {NUEVO[0]} @ {NUEVO[1]} (el evento más reciente)", correcto)  # fmt: skip
+    s.comprobar(e, "se probaron los dos órdenes de llegada (el viejo antes y después del nuevo)",
+                0 < viejo_aplicado < len(ORDENES))  # fmt: skip
+    s.pausa()
+
+
+def _carrera_entre_replicas(c: Contexto, bd: BaseDeDatos) -> None:
+    s = c.salida
+    e = "HU-06 · Criterio 3"
+    s.criterio(3, "El criterio 2 se cumple entre las 2 réplicas de Floci: cada lote entra por un pod distinto.")  # fmt: skip
+    k = _floci(c, e, "carrera entre las 2 réplicas")
+    if k is None:
+        return
+    if not isinstance(bd, infra.PostgresFloci):
+        bd = infra.PostgresFloci()
+    pods = k.pods_listos()
+    if len(pods) < 2:
+        s.comprobar(e, f"hay 2 réplicas Ready para la prueba (hay {len(pods)})", False)
+        return
+    a, b = pods[:2]
+    s.nota(f"Un port-forward por pod (no por el Service): A = {a}, B = {b}. El evento nuevo alterna de réplica.")  # fmt: skip
+    s.comando(f"{k.texto('port-forward', f'pod/{a}', ':8080')}\n{k.texto('port-forward', f'pod/{b}', ':8080')}", "Comandos")  # fmt: skip
+    with k.port_forward(a) as url_a, k.port_forward(b) as url_b, \
+            httpx.Client(base_url=url_a, timeout=20) as ha, httpx.Client(base_url=url_b, timeout=20) as hb:  # fmt: skip
+        pa, pb = ClienteApi(ha), ClienteApi(hb)
+
+        def por_ronda(ronda: int) -> tuple[ClienteApi, ClienteApi, str]:
+            return (pa, pb, "nuevo→A, viejo→B") if ronda % 2 else (pb, pa, "nuevo→B, viejo→A")
+
+        _carrera_hu_06(c, bd, 3, e, pa, pb, "", clientes_por_ronda=por_ronda)
+
+
+def _error_transitorio(c: Contexto) -> None:
+    s = c.salida
+    e = "HU-06 · Criterio 5"
+    s.criterio(5, "Un error transitorio en un cambio solo afecta a ese cambio; el lote nunca queda a "
+                  "medias sin informar.")  # fmt: skip
+    s.nota("No se puede provocar un error transitorio de PostgreSQL en un solo cambio desde fuera:")
+    s.nota("lo prueban las pruebas del núcleo de lotes, que el CI corre con -race en cada PR.")
+    comando = ["go", "test", "-race", "-count=1", "-run", "TestReintentaErrorTransitorio|TestErrorDetieneElLote", "./app/business/workers/"]  # fmt: skip
+    s.comando(shlex.join(comando), "Pruebas del núcleo de lotes")
+    if not (Path.cwd() / "app" / "business" / "workers").is_dir():
+        s.omitir(e, "go test del núcleo de lotes", "ejecute la demo desde la raíz del repositorio")
+        return
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, check=False, timeout=300)  # noqa: S603
+    except FileNotFoundError:
+        s.omitir(e, "go test del núcleo de lotes", "Go no está instalado aquí; el CI corre estas pruebas con -race en cada PR (T-INV-12)")
+        return
+    except TimeoutExpired:
+        s.comprobar(e, "go test del núcleo de lotes terminó a tiempo", False)
+        return
+    s.evidencia("go test", (r.stdout + r.stderr).strip().splitlines()[-4:])
+    s.comprobar(e, "reintento del error transitorio y lote detenido con error informado: PASS", r.returncode == 0)  # fmt: skip
+    s.pausa()
+
+
+# ---------------------------------------------------------------------------------------------
 # Registro de historias: para agregar una, escriba hu_NN(c) y súmela aquí.
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
+    "03": hu_03,
+    "04": hu_04,
     "05": hu_05,
+    "06": hu_06,
     "07": hu_07,
     "08": hu_08,
 }
-PENDIENTES = ("03", "04", "06")
+PENDIENTES: tuple[str, ...] = ()
 
 
 def _parser() -> argparse.ArgumentParser:

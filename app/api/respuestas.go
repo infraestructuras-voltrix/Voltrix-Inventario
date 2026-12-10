@@ -92,14 +92,18 @@ func LeerJSON(w http.ResponseWriter, r *http.Request, destino any) error {
 	decodificador := json.NewDecoder(http.MaxBytesReader(w, r.Body, TamanoMaximoCuerpo))
 	decodificador.DisallowUnknownFields()
 	if err := decodificador.Decode(destino); err != nil {
-		var demasiadoGrande *http.MaxBytesError
-		if errors.As(err, &demasiadoGrande) {
-			return domain.Invalido("El cuerpo supera el tamaño máximo permitido.")
-		}
-		return domain.Invalido("El cuerpo no es un JSON válido para esta operación.")
+		return errorCuerpoJSON(err, "El cuerpo no es un JSON válido para esta operación.")
 	}
 	if err := decodificador.Decode(new(json.RawMessage)); err != io.EOF {
-		return domain.Invalido("El cuerpo debe contener un único objeto JSON.")
+		return errorCuerpoJSON(err, "El cuerpo debe contener un único objeto JSON.")
 	}
 	return nil
+}
+
+func errorCuerpoJSON(err error, mensaje string) error {
+	var demasiadoGrande *http.MaxBytesError
+	if errors.As(err, &demasiadoGrande) {
+		mensaje = "El cuerpo supera el máximo de 64 KiB."
+	}
+	return domain.Invalido(mensaje, domain.Detalle{Campo: "cuerpo", Problema: mensaje})
 }

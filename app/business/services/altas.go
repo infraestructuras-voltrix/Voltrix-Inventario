@@ -71,7 +71,7 @@ func (a *Altas) RegistrarPlanta(ctx context.Context, nueva domain.PlantaNueva) (
 	if nueva.CapacidadInstaladaKw != nil {
 		planta.CapacidadInstaladaKw = *nueva.CapacidadInstaladaKw
 	}
-	guardada, err := a.repositorio.InsertarPlanta(ctx, planta)
+	guardada, err := a.repositorio.InsertarPlanta(ctx, planta, nueva.CapacidadInstaladaKw != nil)
 	if errors.Is(err, domain.ErrDuplicado) {
 		return domain.Planta{}, &domain.Error{Categoria: domain.ErrDuplicado,
 			Mensaje: "Ya existe una planta con el identificador " + nueva.ID + ".", Causa: err}
