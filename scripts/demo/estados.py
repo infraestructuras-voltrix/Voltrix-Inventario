@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from scripts.demo.entorno import Entorno
+from scripts.demo.entorno import BaseDeDatos, Entorno
 from scripts.demo.equipos_falsos import Telemetria
 from scripts.demo.salida import Respuesta, Salida
 
@@ -21,8 +21,11 @@ TIPOS_RESULTADO = (
 
 
 @contextmanager
-def activos_de_prueba(entorno: Entorno, estados: list[str]) -> Iterator[tuple[str, list[str]]]:
-    planta = f"HU05-{uuid4().hex}"
+def activos_de_prueba(
+    entorno: BaseDeDatos, estados: list[str], historia: str = "05"
+) -> Iterator[tuple[str, list[str]]]:
+    """Planta propia con un activo por estado (más un id que no existe), y la borra al final."""
+    planta = f"HU{historia}-{uuid4().hex}"
     ids = [f"{planta}-PS-{i:02}" for i in range(1, len(estados) + 2)]
     filas = ",\n".join(
         f"('{id_}', '{planta}', 'panel_solar', '{estado}', 1, '{INICIAL}')"
@@ -31,7 +34,7 @@ def activos_de_prueba(entorno: Entorno, estados: list[str]) -> Iterator[tuple[st
     entorno.sql(f"""
         BEGIN;
         INSERT INTO plantas (id, nombre, tipo, cliente_id, capacidad_instalada_kw, creado_en)
-        VALUES ('{planta}', 'Demo HU-INV-05', 'solar', 'DEMO-HU05', 10, '{INICIAL}');
+        VALUES ('{planta}', 'Demo HU-INV-{historia}', 'solar', 'DEMO-HU{historia}', 10, '{INICIAL}');
         INSERT INTO activos (id, planta_id, tipo, estado, capacidad_nominal_kw, actualizado_en)
         VALUES {filas};
         COMMIT;
@@ -48,7 +51,7 @@ def activos_de_prueba(entorno: Entorno, estados: list[str]) -> Iterator[tuple[st
 
 
 def evidencia_bd(
-    entorno: Entorno, salida: Salida, planta: str, momento: str,
+    entorno: BaseDeDatos, salida: Salida, planta: str, momento: str,
 ) -> dict[str, tuple[str, str, str]]:
     consulta = (
         "SELECT id, estado, to_char(actualizado_en AT TIME ZONE 'UTC', "

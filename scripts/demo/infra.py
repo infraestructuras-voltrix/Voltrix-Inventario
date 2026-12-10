@@ -243,6 +243,31 @@ class Kubectl:
             time.sleep(2)
         return listos
 
+    def variables_api(self, nombres: Sequence[str]) -> dict[str, str | None]:
+        """Variables fijadas en el contenedor api del Deployment (None = la del ConfigMap)."""
+        deploy = self.json("get", "deployment", "inventario")
+        api = next(x for x in deploy["spec"]["template"]["spec"]["containers"] if x["name"] == "api")
+        fijadas = {x["name"]: x.get("value") for x in api.get("env") or []}
+        return {n: fijadas.get(n) for n in nombres}
+
+    def _set_env(self, variables: dict[str, str | None]) -> list[str]:
+        cambios = [f"{k}={v}" if v is not None else f"{k}-" for k, v in variables.items()]
+        return ["set", "env", "deployment/inventario", "-c", "api", *cambios]
+
+    def texto_reiniciar(self, variables: dict[str, str | None]) -> str:
+        return (f"{self.texto(*self._set_env(variables))}\n"
+                f"{self.texto('rollout', 'status', 'deployment/inventario')}")  # fmt: skip
+
+    def reiniciar_api(self, variables: dict[str, str | None]) -> bool:
+        """`kubectl set env` (las variables explícitas ganan al ConfigMap) y espera el rollout.
+
+        None quita la variable explícita y vuelve el valor del ConfigMap inventario-config.
+        """
+        if self.correr(*self._set_env(variables)).returncode != 0:
+            return False
+        r = self.correr("rollout", "status", "deployment/inventario", "--timeout=240s", espera_s=260)
+        return r.returncode == 0
+
     @contextmanager
     def _con_puerto(self, args: list[str], patron: str) -> Iterator[int]:
         """Lanza kubectl port-forward/proxy, lee el puerto local que eligió y lo cierra al final.
@@ -292,3 +317,29 @@ class Kubectl:
                 f"http://127.0.0.1:{puerto}/api/v1/namespaces/{self.namespace}"
                 "/services/inventario:8080/proxy"
             )
+
+
+@dataclass
+class PostgresFloci:
+    """El PostgreSQL del StatefulSet de Floci, por `kubectl exec` (consultas de la demo)."""
+
+    namespace: str = NAMESPACE
+    pod: str = "postgres-0"
+    disponible: bool = True
+    motivo: str = ""
+
+    def _args(self) -> list[str]:
+        return ["kubectl", "-n", self.namespace, "exec", "-i", self.pod, "-c", "postgres", "--",
+                "psql", "-U", "inventario", "-d", "inventario"]  # fmt: skip
+
+    def texto_sql(self, consulta: str) -> str:
+        return f"{shlex.join(self._args())} -c {shlex.quote(consulta)}"
+
+    def sql(self, consulta: str) -> list[list[str]]:
+        r = subprocess.run(  # noqa: S603 - comando fijo
+            [*self._args(), "-tA", "-F", "|", "-v", "ON_ERROR_STOP=1"],
+            input=consulta, capture_output=True, text=True, check=False, timeout=60,
+        )  # fmt: skip
+        if r.returncode != 0:
+            raise RuntimeError(f"La consulta en Floci falló: {r.stderr.strip()[:200]}")
+        return [linea.split("|") for linea in r.stdout.splitlines() if linea]

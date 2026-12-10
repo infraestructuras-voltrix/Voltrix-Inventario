@@ -3,6 +3,8 @@
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
     python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
+    python -m scripts.demo.criterios --hu 06               # HU-INV-06: lotes en paralelo (compose)
+    python -m scripts.demo.criterios --hu 06 --floci       # HU-INV-06 en Floci, carrera entre réplicas
     python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
     python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
         --ssh ubuntu@inventario-voltrix.duckdns.org --ssh-llave llave.pem --floci
@@ -17,11 +19,14 @@ Códigos de salida: 0 todo ✓, 1 alguna comprobación ✗, 2 no se pudo ejecuta
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -37,7 +42,7 @@ import httpx
 
 from scripts.demo import estados, fiabilidad, infra
 from scripts.demo.configuracion import Configuracion, configuracion_de, crear_parser
-from scripts.demo.entorno import DockerLocal, Entorno
+from scripts.demo.entorno import ApiReconfigurable, BaseDeDatos, DockerLocal, Entorno
 from scripts.demo.equipos_falsos import (
     ClienteApi,
     EquipoFalso,
@@ -1010,15 +1015,289 @@ def _borrar_pod(c: Contexto, e: str, k: infra.Kubectl, peticiones: int = 60) -> 
 
 
 # ---------------------------------------------------------------------------------------------
+# HU-INV-06 · Lotes de estado en paralelo sin perder consistencia
+# ---------------------------------------------------------------------------------------------
+WORKERS_COMPARADOS = (1, 8)
+# Floci: PostgreSQL con max_connections=10 (20-postgres.yaml) compartido por 2 réplicas, y la
+# API exige WORKERS ≤ DB_MAX_CONEXIONES. Con 8 serían 2 × 8 = 16 conexiones; con 4, 2 × 4 = 8.
+WORKERS_COMPARADOS_FLOCI = (1, 4)
+VARIABLES_WORKERS = ("WORKERS", "DB_MAX_CONEXIONES")
+TAMANO_LOTE_HU_06 = 100  # el máximo del contrato
+# La carrera: el evento nuevo y uno más viejo sobre el mismo activo, en lotes distintos.
+NUEVO, VIEJO = ("en_mantenimiento", estados.POSTERIOR), ("fuera_de_servicio", "2026-11-29T14:00:30Z")
+# Ronda → cuál sale primero; "a la vez" los suelta juntos con una barrera.
+ORDENES = ("viejo primero", "nuevo primero", "a la vez", "viejo primero", "nuevo primero", "a la vez")
+RETRASO_S = 0.3
+
+
+def _lote_hu_06(ids: list[str]) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+    """Estados iniciales, cambios y resultados esperados de un lote de 100 que usa los seis
+    resultados posibles (el último id no existe en el catálogo)."""
+    inicial, posterior, anterior = estados.INICIAL, estados.POSTERIOR, estados.ANTERIOR
+    plantilla = [  # (estado inicial, estado pedido, marca, resultado)
+        ("operativo", "en_mantenimiento", posterior, "actualizado"),
+        ("operativo", "operativo", inicial, "sin_cambios"),
+        ("operativo", "fuera_de_servicio", anterior, "anterior"),
+        ("operativo", "en_mantenimiento", inicial, "conflicto"),
+        ("fuera_de_servicio", "operativo", posterior, "transicion_invalida"),
+        ("operativo", "fuera_de_servicio", posterior, "actualizado"),
+    ]
+    filas = [plantilla[i % len(plantilla)] for i in range(len(ids) - 1)]
+    cambios = [estados.cambio(id_, f[1], f[2]) for id_, f in zip(ids, filas)]
+    cambios.append(estados.cambio(ids[-1], "en_mantenimiento", posterior))
+    return [f[0] for f in filas], cambios, [f[3] for f in filas] + ["desconocido"]
+
+
+def _destino_hu_06(c: Contexto) -> tuple[BaseDeDatos | None, ApiReconfigurable | None, str]:
+    """La base de datos y el reinicio de la API que corresponden a la URL de la demo."""
+    if c.kubectl is not None and "/services/inventario" in c.config.url:
+        motivo = c.kubectl.disponible()
+        if motivo:
+            return None, None, motivo
+        return infra.PostgresFloci(), c.kubectl, "Floci (2 réplicas detrás del Service)"
+    if isinstance(c.entorno, DockerLocal) and c.entorno.disponible:
+        return c.entorno, c.entorno, "docker compose local"
+    if c.entorno.disponible:  # pruebas: un entorno en proceso
+        return c.entorno, None, "entorno de pruebas"
+    return None, None, c.entorno.motivo
+
+
+def hu_06(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-06 · Lotes de estado en paralelo sin perder consistencia")
+    s.nota("Como Voltrix requiero que los lotes de estado se procesen en paralelo sin perder")
+    s.nota("consistencia: el resultado no depende del número de workers ni del orden de llegada.")
+    bd, api, donde = _destino_hu_06(c)
+    if bd is None:
+        s.comprobar("HU-INV-06", f"Se requiere la base de datos de la API (compose local o --floci): {donde}", False)  # fmt: skip
+        return
+    s.nota(f"API y base de datos: {donde}.")
+    try:
+        if c.toca(1) or c.toca(4):
+            _secuencial_vs_paralelo(c, bd, api)
+        if c.toca(2):
+            _carrera_hu_06(c, bd, 2, "HU-06 · Criterio 2", c.api, c.api, "la API")
+        if c.toca(3):
+            _carrera_entre_replicas(c, bd)
+    except (KeyError, RuntimeError, ValueError, httpx.HTTPError) as error:
+        s.comprobar("HU-INV-06", f"Evidencia en PostgreSQL: {error}", False)
+    if c.toca(5):
+        _error_transitorio(c)
+    if c.toca(6) or c.toca(7):
+        s.criterio(6, "Benchmark 1k/10k/50k × 1/2/4/8/16 workers y explicación del punto de saturación (7).")  # fmt: skip
+        s.omitir("HU-06 · Criterios 6 y 7", "speedup y saturación", "los mide el benchmark: benchmarks/RESULTADOS.md (T-INV-05)")  # fmt: skip
+        s.pausa()
+
+
+def _foto(bd: BaseDeDatos, planta: str) -> list[list[str]]:
+    return bd.sql(
+        "SELECT id, estado, to_char(actualizado_en AT TIME ZONE 'UTC', "
+        """'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM activos """
+        f"WHERE planta_id = '{planta}' ORDER BY id"
+    )
+
+
+def _huella(valor: Any) -> str:
+    return hashlib.sha256(json.dumps(valor, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _secuencial_vs_paralelo(c: Contexto, bd: BaseDeDatos, api: ApiReconfigurable | None) -> None:
+    s = c.salida
+    comparados = WORKERS_COMPARADOS_FLOCI if isinstance(api, infra.Kubectl) else WORKERS_COMPARADOS
+    s.criterio(1, f"El mismo lote con {comparados[0]} worker y con {comparados[1]} workers → resultados, "
+                  "resumen y estado final en la base de datos idénticos.")  # fmt: skip
+    if comparados != WORKERS_COMPARADOS:
+        s.nota("En Floci se compara 1 contra 4: PostgreSQL acepta 10 conexiones y las 2 réplicas "
+               "abren hasta DB_MAX_CONEXIONES cada una (2 × 8 = 16 no cabe; 2 × 4 = 8 sí).")  # fmt: skip
+    if api is None:
+        s.omitir("HU-06 · Criterio 1", "reiniciar la API con otro número de workers", "este entorno no permite reiniciar la API")  # fmt: skip
+        return
+    originales = api.variables_api(VARIABLES_WORKERS)
+    s.nota("Configuración actual de la API: " + ", ".join(f"{k}={v or 'por defecto'}" for k, v in originales.items()))  # fmt: skip
+    total = TAMANO_LOTE_HU_06 - 1
+    with estados.activos_de_prueba(bd, ["operativo"] * total, historia="06") as (planta, ids):
+        iniciales, cambios, esperados = _lote_hu_06(ids)
+        fuera = ", ".join(f"'{id_}'" for id_, e in zip(ids, iniciales) if e == "fuera_de_servicio")
+        reponer = (f"UPDATE activos SET estado = CASE WHEN id IN ({fuera}) THEN 'fuera_de_servicio' "
+                   f"ELSE 'operativo' END, actualizado_en = '{estados.INICIAL}' WHERE planta_id = '{planta}'")  # fmt: skip
+        s.nota(f"Catálogo de prueba: planta {planta} con {total} activos; el lote trae {len(cambios)} cambios (uno con id inexistente).")  # fmt: skip
+        s.evidencia("Primeros cambios del lote", [json.dumps(x, ensure_ascii=False) for x in cambios[:6]] + ["…"])  # fmt: skip
+        corridas: dict[int, dict[str, Any]] = {}
+        try:
+            for workers in comparados:
+                variables = {"WORKERS": str(workers), "DB_MAX_CONEXIONES": str(max(workers, 4))}
+                s.comando(api.texto_reiniciar(variables), f"Reiniciar la API con {workers} worker(s)")
+                if not api.reiniciar_api(variables):
+                    s.comprobar("HU-06 · Criterio 1", f"la API reinició con WORKERS={workers}", False)
+                    return
+                bd.sql(reponer)  # el mismo catálogo en cada corrida
+                s.comando(bd.texto_sql(reponer), "Mismo catálogo de partida")
+                s.solicitud(c.telemetria.etiqueta, "POST", estados.RUTA, {"cambios": f"[{len(cambios)} cambios]"})  # fmt: skip
+                r = c.api.enviar("POST", estados.RUTA, c.telemetria.codigo, {"cambios": cambios})
+                cuerpo = estados.cuerpo(r)
+                s.linea(f"   ◀ {r.estado}  ({r.ms:.0f} ms)  workers={cuerpo.get('workers')} duracionMs={cuerpo.get('duracionMs')}")  # fmt: skip
+                corridas[workers] = {
+                    "r": r, "cuerpo": cuerpo, "foto": _foto(bd, planta),
+                    "correcto": estados.lote_coincide(r, cambios, esperados),
+                }  # fmt: skip
+        finally:
+            s.comando(api.texto_reiniciar(originales), "Devolver la API a su configuración")
+            if not api.reiniciar_api(originales):
+                s.comprobar("HU-06 · Criterio 1", "la API volvió a su configuración original", False)
+    if len(corridas) < len(comparados):
+        return
+
+    uno, ocho = (corridas[w] for w in comparados)
+    filas = [("", *(f"WORKERS={w}" for w in comparados))]
+    filas.append(("HTTP", *(str(x["r"].estado) for x in (uno, ocho))))
+    filas.append(("workers (respuesta)", *(str(x["cuerpo"].get("workers")) for x in (uno, ocho))))
+    filas.append(("duracionMs", *(str(x["cuerpo"].get("duracionMs")) for x in (uno, ocho))))
+    for tipo in estados.TIPOS_RESULTADO:
+        filas.append((f"resumen.{tipo}", *(str((x["cuerpo"].get("resumen") or {}).get(tipo)) for x in (uno, ocho))))  # fmt: skip
+    filas.append(("huella de resultados", *(_huella(x["cuerpo"].get("resultados")) for x in (uno, ocho))))
+    filas.append(("huella de la BD final", *(_huella(x["foto"]) for x in (uno, ocho))))
+    ancho = max(len(f[0]) for f in filas)
+    s.evidencia("Comparación lado a lado (huella = sha256 de los resultados o de las filas)",
+                [f"{f[0]:<{ancho}}  {f[1]:>14}  {f[2]:>14}" for f in filas])  # fmt: skip
+    if c.toca(1):
+        e = "HU-06 · Criterio 1"
+        s.comprobar(e, "cada corrida responde 200 con los resultados esperados, en orden", uno["correcto"] and ocho["correcto"])  # fmt: skip
+        s.comprobar(e, f"mismos resultados y mismo resumen con {comparados[0]} y con {comparados[1]} workers", (
+            uno["cuerpo"].get("resultados") == ocho["cuerpo"].get("resultados")
+            and uno["cuerpo"].get("resumen") == ocho["cuerpo"].get("resumen")
+        ))
+        s.comprobar(e, f"mismo estado final en PostgreSQL ({len(uno['foto'])} filas)", uno["foto"] == ocho["foto"] and bool(uno["foto"]))  # fmt: skip
+        s.pausa()
+    if c.toca(4):
+        e = "HU-06 · Criterio 4"
+        s.criterio(4, "`workers` = min(WORKERS, tamaño del lote) y `duracionMs` > 0.")
+        for w, x in zip(comparados, (uno, ocho)):
+            esperado = min(w, len(cambios))
+            s.comprobar(e, f"WORKERS={w}: workers={x['cuerpo'].get('workers')} (se esperaba {esperado}), duracionMs={x['cuerpo'].get('duracionMs')}",  # fmt: skip
+                        x["cuerpo"].get("workers") == esperado and (x["cuerpo"].get("duracionMs") or 0) > 0)  # fmt: skip
+        s.nota("El pool no supera su límite: la API no arranca si WORKERS > DB_MAX_CONEXIONES (app/core/config.go).")  # fmt: skip
+        s.pausa()
+
+
+def _carrera_hu_06(
+    c: Contexto, bd: BaseDeDatos, numero: int, e: str,
+    cliente_nuevo: ClienteApi, cliente_viejo: ClienteApi, quien: str,
+    clientes_por_ronda: Callable[[int], tuple[ClienteApi, ClienteApi, str]] | None = None,
+) -> None:  # fmt: skip
+    """Dos lotes con el mismo activo: uno con el evento nuevo y otro con uno más viejo."""
+    s = c.salida
+    if numero == 2:
+        s.criterio(2, "Dos lotes concurrentes sobre el mismo activo → queda el evento válido más "
+                      "reciente, sin importar el orden de llegada.")  # fmt: skip
+    s.evidencia("Los dos lotes de cada ronda (un activo propio por ronda, operativo desde las 14:00:00Z)", [
+        f"nuevo: {NUEVO[0]} @ {NUEVO[1]}", f"viejo: {VIEJO[0]} @ {VIEJO[1]}",
+        f"orden de salida por ronda: {', '.join(ORDENES)} (retraso {RETRASO_S}s)",
+    ])  # fmt: skip
+    with estados.activos_de_prueba(bd, ["operativo"] * len(ORDENES), historia="06") as (planta, ids):
+        filas, correcto, viejo_aplicado = [], True, 0
+        for ronda, (id_, orden) in enumerate(zip(ids, ORDENES), start=1):
+            nuevo_c, viejo_c, ruta_txt = (clientes_por_ronda(ronda) if clientes_por_ronda
+                                          else (cliente_nuevo, cliente_viejo, quien))  # fmt: skip
+            barrera = threading.Barrier(2)
+            respuestas: dict[str, Respuesta] = {}
+
+            def enviar(nombre: str, cliente: ClienteApi, estado: str, marca: str, espera: float) -> None:  # noqa: E501
+                barrera.wait()
+                time.sleep(espera)
+                respuestas[nombre] = cliente.enviar("POST", estados.RUTA, c.telemetria.codigo,
+                                                    {"cambios": [estados.cambio(id_, estado, marca)]})  # fmt: skip
+
+            hilos = [
+                threading.Thread(target=enviar, args=("nuevo", nuevo_c, *NUEVO, RETRASO_S if orden == "viejo primero" else 0)),  # fmt: skip
+                threading.Thread(target=enviar, args=("viejo", viejo_c, *VIEJO, RETRASO_S if orden == "nuevo primero" else 0)),  # fmt: skip
+            ]
+            for h in hilos:
+                h.start()
+            for h in hilos:
+                h.join(30)
+            res = {k: (estados.resultados(v) or [{}])[0].get("resultado") for k, v in respuestas.items()}
+            final = bd.sql(
+                "SELECT estado, to_char(actualizado_en AT TIME ZONE 'UTC', "
+                f"""'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM activos WHERE id = '{id_}'"""
+            )  # fmt: skip
+            ok = (final == [[NUEVO[0], NUEVO[1]]] and res.get("nuevo") == "actualizado"
+                  and res.get("viejo") in ("actualizado", "anterior"))  # fmt: skip
+            viejo_aplicado += res.get("viejo") == "actualizado"
+            correcto &= ok
+            filas.append(f"ronda {ronda} · {orden:<13} · {ruta_txt:<22} · viejo → {res.get('viejo')!s:<11} · nuevo → {res.get('nuevo')!s:<11} · BD: {' @ '.join(final[0]) if final else '?'} {'✓' if ok else '✗'}")  # fmt: skip
+        consulta = f"SELECT id, estado, actualizado_en FROM activos WHERE planta_id = '{planta}' ORDER BY id"
+        s.comando(bd.texto_sql(consulta), "Evidencia en la base de datos (una fila por ronda)")
+        s.evidencia("Resultado de cada ronda", filas)
+    s.nota(f"En {viejo_aplicado} de {len(ORDENES)} rondas el lote viejo llegó primero y se aplicó; "
+           "el nuevo lo reemplazó después. En las demás el viejo respondió «anterior».")  # fmt: skip
+    s.comprobar(e, f"en las {len(ORDENES)} rondas queda {NUEVO[0]} @ {NUEVO[1]} (el evento más reciente)", correcto)  # fmt: skip
+    s.comprobar(e, "se probaron los dos órdenes de llegada (el viejo antes y después del nuevo)",
+                0 < viejo_aplicado < len(ORDENES))  # fmt: skip
+    s.pausa()
+
+
+def _carrera_entre_replicas(c: Contexto, bd: BaseDeDatos) -> None:
+    s = c.salida
+    e = "HU-06 · Criterio 3"
+    s.criterio(3, "El criterio 2 se cumple entre las 2 réplicas de Floci: cada lote entra por un pod distinto.")  # fmt: skip
+    k = _floci(c, e, "carrera entre las 2 réplicas")
+    if k is None:
+        return
+    if not isinstance(bd, infra.PostgresFloci):
+        bd = infra.PostgresFloci()
+    pods = k.pods_listos()
+    if len(pods) < 2:
+        s.comprobar(e, f"hay 2 réplicas Ready para la prueba (hay {len(pods)})", False)
+        return
+    a, b = pods[:2]
+    s.nota(f"Un port-forward por pod (no por el Service): A = {a}, B = {b}. El evento nuevo alterna de réplica.")  # fmt: skip
+    s.comando(f"{k.texto('port-forward', f'pod/{a}', ':8080')}\n{k.texto('port-forward', f'pod/{b}', ':8080')}", "Comandos")  # fmt: skip
+    with k.port_forward(a) as url_a, k.port_forward(b) as url_b, \
+            httpx.Client(base_url=url_a, timeout=20) as ha, httpx.Client(base_url=url_b, timeout=20) as hb:  # fmt: skip
+        pa, pb = ClienteApi(ha), ClienteApi(hb)
+
+        def por_ronda(ronda: int) -> tuple[ClienteApi, ClienteApi, str]:
+            return (pa, pb, "nuevo→A, viejo→B") if ronda % 2 else (pb, pa, "nuevo→B, viejo→A")
+
+        _carrera_hu_06(c, bd, 3, e, pa, pb, "", clientes_por_ronda=por_ronda)
+
+
+def _error_transitorio(c: Contexto) -> None:
+    s = c.salida
+    e = "HU-06 · Criterio 5"
+    s.criterio(5, "Un error transitorio en un cambio solo afecta a ese cambio; el lote nunca queda a "
+                  "medias sin informar.")  # fmt: skip
+    s.nota("No se puede provocar un error transitorio de PostgreSQL en un solo cambio desde fuera:")
+    s.nota("lo prueban las pruebas del núcleo de lotes, que el CI corre con -race en cada PR.")
+    comando = ["go", "test", "-race", "-count=1", "-run", "TestReintentaErrorTransitorio|TestErrorDetieneElLote", "./app/business/workers/"]  # fmt: skip
+    s.comando(shlex.join(comando), "Pruebas del núcleo de lotes")
+    if not (Path.cwd() / "app" / "business" / "workers").is_dir():
+        s.omitir(e, "go test del núcleo de lotes", "ejecute la demo desde la raíz del repositorio")
+        return
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, check=False, timeout=300)  # noqa: S603
+    except FileNotFoundError:
+        s.omitir(e, "go test del núcleo de lotes", "Go no está instalado aquí; el CI corre estas pruebas con -race en cada PR (T-INV-12)")
+        return
+    except TimeoutExpired:
+        s.comprobar(e, "go test del núcleo de lotes terminó a tiempo", False)
+        return
+    s.evidencia("go test", (r.stdout + r.stderr).strip().splitlines()[-4:])
+    s.comprobar(e, "reintento del error transitorio y lote detenido con error informado: PASS", r.returncode == 0)  # fmt: skip
+    s.pausa()
+
+
+# ---------------------------------------------------------------------------------------------
 # Registro de historias: para agregar una, escriba hu_NN(c) y súmela aquí.
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
     "05": hu_05,
+    "06": hu_06,
     "07": hu_07,
     "08": hu_08,
 }
-PENDIENTES = ("03", "04", "06")
+PENDIENTES = ("03", "04")
 
 
 def _parser() -> argparse.ArgumentParser:

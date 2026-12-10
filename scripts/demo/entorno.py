@@ -6,6 +6,7 @@ se hace con `docker compose -p <proyecto> -f <archivo> ...`. Si la API está en 
 (EC2) o no hay Docker, el entorno queda "no disponible" y esos criterios se omiten.
 """
 
+import json
 import os
 import shlex
 import subprocess
@@ -18,19 +19,37 @@ from urllib.parse import urlsplit
 _HOSTS_LOCALES = ("localhost", "127.0.0.1", "::1")
 
 
-class Entorno(Protocol):
-    """Lo que la demo pide al entorno; en las pruebas lo reemplaza una versión en proceso."""
+class BaseDeDatos(Protocol):
+    """El PostgreSQL que atiende a la API: el del compose local o el del StatefulSet de Floci."""
 
     disponible: bool
     motivo: str  # por qué no está disponible ("" si lo está)
 
-    def texto(self, *args: str) -> str:
-        """El comando `docker compose ...` tal como se escribe en la terminal, para mostrarlo."""
-        ...
-
     def texto_sql(self, consulta: str) -> str: ...
 
     def sql(self, consulta: str) -> list[list[str]]: ...
+
+
+class ApiReconfigurable(Protocol):
+    """Reinicia la API con otras variables (HU-INV-06: WORKERS y DB_MAX_CONEXIONES)."""
+
+    def variables_api(self, nombres: Sequence[str]) -> dict[str, str | None]:
+        """Los valores fijados hoy (None = el valor por defecto del despliegue)."""
+        ...
+
+    def texto_reiniciar(self, variables: dict[str, str | None]) -> str: ...
+
+    def reiniciar_api(self, variables: dict[str, str | None]) -> bool:
+        """Reinicia la API con `variables` (None quita la variable) y espera a que esté lista."""
+        ...
+
+
+class Entorno(BaseDeDatos, Protocol):
+    """Lo que la demo pide al entorno; en las pruebas lo reemplaza una versión en proceso."""
+
+    def texto(self, *args: str) -> str:
+        """El comando `docker compose ...` tal como se escribe en la terminal, para mostrarlo."""
+        ...
 
     def registros(self) -> str: ...
 
@@ -130,6 +149,47 @@ class DockerLocal:
 
     def parar_bd(self) -> bool:
         return self._compose("stop", self._base).returncode == 0
+
+    def _env_api(self) -> dict[str, str]:
+        id_ = self._compose("ps", "-q", self._servicio, espera_s=10).stdout.strip()
+        if not id_:
+            raise RuntimeError("No se encontró el contenedor de la API.")
+        r = subprocess.run(
+            ["docker", "inspect", "--format", "{{json .Config.Env}}", id_],
+            cwd=self._raiz, capture_output=True, text=True, check=False, timeout=10,
+        )
+        if r.returncode != 0:
+            raise RuntimeError("No se pudo leer la configuración de la API.")
+        return dict(x.split("=", 1) for x in json.loads(r.stdout) if "=" in x)
+
+    def variables_api(self, nombres: Sequence[str]) -> dict[str, str | None]:
+        env = self._env_api()
+        return {n: env.get(n) for n in nombres}
+
+    def texto_reiniciar(self, variables: dict[str, str | None]) -> str:
+        previo = " ".join(f"{k}={v}" for k, v in variables.items() if v is not None)
+        comando = self.texto("up", "-d", "--no-deps", "--no-build", "--wait", self._servicio)
+        return f"{previo} {comando}".strip()
+
+    def reiniciar_api(self, variables: dict[str, str | None]) -> bool:
+        """Recrea solo el contenedor de la API con estas variables y espera a que esté sano.
+
+        La contraseña de PostgreSQL se toma del contenedor que ya corre (la base se inicializó
+        con ella), así que no hace falta tenerla en la terminal ni se muestra.
+        """
+        contrasena = self._env_api().get("PGPASSWORD", "")
+        entorno = {**os.environ, "POSTGRES_PASSWORD": contrasena}
+        for nombre, valor in variables.items():
+            if valor is None:
+                entorno.pop(nombre, None)  # vuelve el valor por defecto del compose
+            else:
+                entorno[nombre] = valor
+        r = subprocess.run(  # noqa: S603 - comando fijo
+            ["docker", "compose", *self._prefijo, "up", "-d", "--no-deps", "--no-build", "--wait",
+             self._servicio],
+            cwd=self._raiz, capture_output=True, text=True, check=False, timeout=180, env=entorno,
+        )  # fmt: skip
+        return r.returncode == 0
 
     def iniciar_bd(self) -> bool:
         if self._compose("start", self._base).returncode != 0:
