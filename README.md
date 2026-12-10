@@ -38,7 +38,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | Carpeta | Capa | Contenido |
 |---|---|---|
 | `app/main.go` | Arranque | Lee la configuración, conecta las capas, aplica migraciones, levanta el servidor y lo apaga en orden ante SIGTERM. |
-| `app/api/` | Presentación | `servidor.go` (rutas y dependencias), `middleware.go`, `respuestas.go` (JSON y errores), `salud.go`, `catalogo.go` (GET del catálogo y sus DTO) y `ejemplos.go` (POST de demostración). |
+| `app/api/` | Presentación | `servidor.go` (rutas y dependencias), `middleware.go`, `respuestas.go` (JSON y errores), `salud.go`, `catalogo.go` (GET del catálogo y sus DTO), `lotes.go` (consulta y actualización por lote) y `altas.go` (`POST /plantas` y `POST /activos`). |
 | `app/business/services/` | Negocio | `puertos.go` (interfaces hacia `app/infrastructure`) y los casos de uso (`salud.go`, `catalogo.go`). |
 | `app/business/workers/` | Negocio | Pool de workers del DAS. Vacío: lo implementa la HU de actualización por lotes (ver `doc.go`). |
 | `app/business/domain/` | Compartida | Errores de negocio y modelos del catálogo (`catalogo.go`: planta, activo, tipos, estados y paginación). |
@@ -47,11 +47,11 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `docs/` | Contrato | OpenAPI 1.0.0, servido en `GET /openapi.yaml`. |
 | `docker-compose.yaml` | Despliegue | API y PostgreSQL; es el que se copia a la EC2. |
 | `docker-compose.override.yaml` | Desarrollo | Construye la imagen desde el código y publica PostgreSQL en localhost. |
-| `infra/ec2/` | IaC | Plantilla de CloudFormation y `desplegar.sh`, que crea la EC2 y la conecta al CD en un solo comando (ver [sección 8](#8-cicd-y-despliegue)). |
-| `infra/floci/` | IaC | Clúster EKS emulado en Floci con Terraform (red, IAM de mínimo privilegio y clúster): `crear.sh`, `destruir.sh`, `desplegar-app.sh`, `abrir-api.sh` y `quitar-app.sh` (la API en el clúster) y `evidencia.sh` (ver [infra/floci/README.md](infra/floci/README.md)). S3 no aplica: Inventario no guarda archivos. |
+| `infra/ec2/` | IaC | Plantilla de CloudFormation y `desplegar.sh`, que crea la EC2 y la conecta al CD en un solo comando (ver [sección 8](#8-cicd-y-despliegue)); con `--sin-cd`, la recrea en otra cuenta sin tocar el CD. Guía de recreación en limpio: [infra/README.md](infra/README.md). |
+| `infra/floci/` | IaC | Clúster EKS emulado en Floci con Terraform (red, IAM de mínimo privilegio y clúster): `recrear.sh` (todo en un comando), `crear.sh`, `destruir.sh`, `desplegar-app.sh`, `abrir-api.sh` y `quitar-app.sh` (la API en el clúster) y `evidencia.sh` (ver [infra/floci/README.md](infra/floci/README.md)). S3 no aplica: Inventario no guarda archivos. |
 | `deploy/kubernetes/` | Despliegue | Manifiestos de Kubernetes equivalentes a `docker-compose.yaml`: API con 2 réplicas, PostgreSQL con PVC, ConfigMap y ejemplo del Secret. Los aplica `infra/floci/desplegar-app.sh`. |
 | `scripts/demo/` | Demos | Pruebas demo por criterios de aceptación (`python -m scripts.demo.criterios --hu NN`) y por escenas de integración (`python -m scripts.demo`). Ver [scripts/demo/README.md](scripts/demo/README.md). |
-| `.github/workflows/` | CI/CD | CI (linter y Semgrep) y CD (GHCR y EC2). |
+| `.github/workflows/` | CI/CD | CI (linter, Semgrep y pruebas) y CD (GHCR y EC2). |
 
 ## 3. Qué ya está listo
 
@@ -62,7 +62,7 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | Control de admisión: 429 con `Retry-After` | `controlarAdmision` en `app/api/middleware.go`; `/health` y `/openapi.yaml` quedan fuera |
 | Trazabilidad: duración, ruta, código HTTP, request id y equipo consumidor | `registrarPeticion` (logs JSON) y `X-Request-Id` (UUID, se reutiliza si el consumidor lo envía) |
 | Errores del contrato (`codigo`, `mensaje`, `requestId`, `detalles`) | `ResponderError`: categorías de `app/business/domain` → 400, 404, 409, 503; lo demás → 500 `ERROR_INTERNO` sin exponer detalles |
-| Límite de tamaño del JSON | `TamanoMaximoCuerpo` = 64 KiB (criterio 7 de HU-INV-03) en `LeerJSON` y en los POST de demostración; `LeerJSON` además rechaza campos desconocidos |
+| Límite de tamaño del JSON | `TamanoMaximoCuerpo` = 64 KiB (criterio 7 de HU-INV-03) en `LeerJSON`, que además rechaza campos desconocidos |
 | Configuración externa | `app/core` (ver [sección 5](#5-configuración)) |
 | Consistencia del esquema | Migraciones embebidas, en orden y con bloqueo para varias réplicas |
 | Reinicio automático y límites de memoria | `docker-compose.yaml` (128 MiB API, 256 MiB PostgreSQL) |
@@ -76,12 +76,15 @@ app/main.go         → único lugar que conoce todas las capas y las conecta
 | `GET /activos?plantaId=&tipo=&estado=&limit=&offset=` | Página de activos (por defecto 50, máximo 200) |
 | `GET /plantas?tipo=&clienteId=&limit=&offset=` | Página de plantas |
 | `GET /plantas/{plantaId}` | Planta con el resumen de sus activos por tipo y estado |
-| `POST /plantas`, `POST /activos`, `POST /activos/consulta`, `POST /activos/actualizaciones-estado` | Demostración: si el cuerpo es el ejemplo del contrato, responden su ejemplo con `X-Inventario-Demo: true`; no modifican la base |
+| `POST /activos/actualizaciones-estado` | Aplica un lote de 1 a 100 cambios de estado en PostgreSQL y devuelve un resultado por activo en el orden de la solicitud. La línea base procesa con un worker |
+| `POST /activos/consulta` | Consulta de 1 a 200 activos en una sola llamada (`WHERE id = ANY($1)`): `encontrados` en el orden pedido y `desconocidos` aparte, sin error |
+| `POST /plantas` | Registra una planta (201 con `Location`; 409 si el id ya existe). Sin `capacidadInstaladaKw` queda en 0, porque aún no tiene activos |
+| `POST /activos` | Registra un activo en una planta existente (201 con `Location`; 409 si el id ya existe; 422 `PLANTA_DESCONOCIDA` si la planta no existe) |
 | `GET /health`, `GET /openapi.yaml` | Salud y contrato |
 
 ## 4. Cómo implementar una historia de usuario
 
-Ejemplo: `POST /activos` (registrar un activo), que hoy responde el ejemplo del contrato. Se escribe de abajo hacia arriba y cada paso tiene su prueba. El catálogo (`catalogo.go` en cada capa) sirve de modelo completo.
+Ejemplo: `POST /activos` (registrar un activo). Se escribe de abajo hacia arriba y cada paso tiene su prueba. El catálogo (`catalogo.go` en cada capa) sirve de modelo completo.
 
 1. **Esquema** (si hace falta): una migración nueva `app/infrastructure/migraciones/003_....sql`. Al arrancar se aplica sola. Numerar siempre con tres dígitos y nunca editar una migración ya fusionada (`001` y `002` crean y llenan el catálogo): los cambios van en una nueva.
 2. **Dominio**: en `app/business/domain`, los tipos y reglas que no dependen de nada externo (por ejemplo, `ActivoNuevo` y su validación). Sin etiquetas JSON ni SQL.
@@ -93,7 +96,7 @@ Ejemplo: `POST /activos` (registrar un activo), que hoy responde el ejemplo del 
    ```
 4. **Repositorio**: `app/infrastructure/activos.go` implementa la interfaz con consultas parametrizadas (`$1`, nunca concatenando texto) y pasa cada error por `traducirError`. Así `sql.ErrNoRows` llega arriba como `domain.ErrNoEncontrado` y una clave repetida como `domain.ErrDuplicado`.
 5. **Caso de uso**: `app/business/services/activos.go` recibe el puerto en su constructor (`NuevoActivos(repo RepositorioActivos)`), valida y devuelve errores de dominio: `domain.Invalido(...)`, `domain.NoEncontrado(...)` o `&domain.Error{Categoria: ..., Codigo: "PLANTA_DESCONOCIDA", ...}` si el contrato define un código propio.
-6. **Manejador**: `app/api/activos.go` lee la petición (`r.PathValue`, `LeerJSON`), llama al servicio y responde con `EscribirJSON` o `ResponderError`. Los DTO con los nombres JSON del contrato (camelCase) viven aquí y se convierten desde el dominio. Se agrega el caso de uso a `Dependencias`, la ruta en `registrarRutas` (`servidor.go`) y se quita ese POST de la lista de `ejemplos.go`.
+6. **Manejador**: `app/api/activos.go` lee la petición (`r.PathValue`, `LeerJSON`), llama al servicio y responde con `EscribirJSON` o `ResponderError`. Los DTO con los nombres JSON del contrato (camelCase) viven aquí y se convierten desde el dominio. Se agrega el caso de uso a `Dependencias` y la ruta en `registrarRutas` (`servidor.go`).
 7. **Conexión**: en `app/main.go`, `services.NuevoActivos(infrastructure.Activos{DB: db})` y se pasa en `api.Dependencias`.
 8. **Pruebas**:
    - servicio: con un doble del puerto (ver `app/business/services/catalogo_test.go`);
@@ -110,7 +113,7 @@ Para la HU de actualización por lotes, el pool va en `app/business/workers` seg
 | `PUERTO` | `8080` | Puerto HTTP |
 | `DB_MAX_CONEXIONES` | `4` | Tamaño del pool de conexiones |
 | `WORKERS` | `4` | Workers del pool de lotes (no puede superar `DB_MAX_CONEXIONES`) |
-| `ADMISION_MAX_CONCURRENTES` | `32` | Peticiones de negocio simultáneas antes de responder 429 |
+| `INVENTARIO_MAX_CONCURRENCIA` | `32` | Peticiones de negocio simultáneas antes de responder 429. También se acepta `ADMISION_MAX_CONCURRENTES` si falta la variable nueva |
 | `LOG_NIVEL` | `info` | `debug`, `info`, `warn` o `error` |
 
 Si un valor no es válido, el servicio no arranca y el log indica qué variable corregir.
@@ -147,10 +150,11 @@ Cada integrante trabaja en su rama, abre un PR hacia `develop` (lo revisa el CI)
 
 ## 8. CI/CD y despliegue
 
-**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop`:
+**Integración continua** (`.github/workflows/ci.yml`), en cada Pull Request hacia `develop` o `main`:
 
 1. Linter: `golangci-lint` con la configuración de `.golangci.yml` (errcheck, govet, staticcheck, ineffassign, unused, formato `gofmt` y reglas de capas con `depguard`).
 2. Seguridad: Semgrep con las reglas OWASP Top 10, Go, secretos, Dockerfile, Compose y GitHub Actions.
+3. **Pruebas Go (race y PostgreSQL)** ejecuta `go test -race ./...`, incluidas las pruebas unitarias y de integración y la prueba de concurrencia de HU-INV-06. Las pruebas de integración usan `INVENTARIO_TEST_DSN` para conectarse al servicio temporal `postgres:16-alpine` con credenciales de prueba. El job falla si una prueba falla o se detecta una carrera. No requiere secretos ni ejecuta benchmarks.
 
 **Despliegue continuo** (`.github/workflows/cd.yml`), en cada push a `main` (al fusionar `develop`) o a mano desde *Actions → CD → Run workflow*: se publica la imagen en GHCR (`ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:<commit>` y `:latest`), que es **pública**: la EC2 y el clúster de Floci la descargan sin `docker login` ni secretos de registro. Luego se copia `docker-compose.yaml` a la EC2 por SSH, se reinician los contenedores y se verifica `/health`, que reporta el commit desplegado en `version`. Si la versión nueva no responde, el pipeline vuelve a la imagen que estaba corriendo y el job falla. Los cambios de esquema deben admitir la versión anterior de la API.
 
@@ -171,19 +175,19 @@ Requisitos: AWS CLI v2 con credenciales (`aws configure`), GitHub CLI autenticad
 
 | Paso | Qué hace |
 |---|---|
-| Parámetros | Lee [infra/ec2/parametros.env](infra/ec2/parametros.env) (`t3.micro`, API y SSH abiertos). Si `VpcId` y `PublicSubnet` están vacíos, usa la VPC por defecto y una subred en una zona donde exista el tipo de instancia. |
-| Pila | `aws cloudformation deploy`: instancia, grupo de seguridad (solo 22 y 8080; PostgreSQL no se publica), llave SSH del pipeline (la privada queda en Parameter Store) e IP elástica, que no cambia al reiniciar. |
+| Parámetros | Lee [infra/ec2/parametros.env](infra/ec2/parametros.env) (`t3.micro`, puerto público de la API `ApiPuerto=7060`, API y SSH abiertos). Si `VpcId` y `PublicSubnet` están vacíos, usa la VPC por defecto y una subred en una zona donde exista el tipo de instancia. |
+| Pila | `aws cloudformation deploy`: instancia, grupo de seguridad (solo 22 y el puerto de la API; PostgreSQL no se publica), llave SSH del pipeline (la privada queda en Parameter Store) e IP elástica, que no cambia al reiniciar. |
 | Arranque | Espera a que la instancia termine de configurar swap de 1 GiB, Docker con Compose, el usuario `ubuntu` en el grupo `docker` y `~/voltrix-inventario/.env` con una contraseña generada en la instancia. |
 | Secretos | Carga `EC2_HOST`, `EC2_USUARIO` y `EC2_LLAVE_SSH` en el repositorio con `gh secret set`. |
 | Despliegue | Lanza el workflow CD sobre `main` (si `cd.yml` ya está en `main`). |
 
-Se puede ejecutar de nuevo sin riesgo: solo cambia la pila si cambió la plantilla o los parámetros. Para eliminar la instancia, la IP y la llave: `aws cloudformation delete-stack --stack-name voltrix-inventario`. Esto borra también los datos de la base, que viven en el disco de la instancia.
+Se puede ejecutar de nuevo sin riesgo: solo cambia la pila si cambió la plantilla o los parámetros (un cambio en el arranque de la instancia, como `ApiPuerto`, la detiene y la vuelve a iniciar). Guía completa de la infraestructura, con Floci: [infra/README.md](infra/README.md). Para eliminar la instancia, la IP y la llave: `aws cloudformation delete-stack --stack-name voltrix-inventario`. Esto borra también los datos de la base, que viven en el disco de la instancia.
 
 ```bash
 # En la EC2, para comprobar el estado
 cd ~/voltrix-inventario
 docker compose ps
-curl -fsS http://localhost:8080/health
+curl -fsS "http://$(docker compose port api 8080)/health"
 ```
 
 **Volver a una versión anterior** (en la EC2):
@@ -192,7 +196,7 @@ curl -fsS http://localhost:8080/health
 **Probar el despliegue desde fuera de la EC2** (PowerShell; reemplazar la IP):
 
 ```powershell
-$base = 'http://IP-PUBLICA:8080'
+$base = 'http://inventario-voltrix.duckdns.org:7060'   # o http://IP-PUBLICA:<ApiPuerto>
 $salud = Invoke-RestMethod "$base/health" -TimeoutSec 10
 if ($salud.estado -ne 'disponible' -or $salud.baseDatos -ne 'ok') { throw 'Falló salud' }
 $salud.version                                                             # commit desplegado

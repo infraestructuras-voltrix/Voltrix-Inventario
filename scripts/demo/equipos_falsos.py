@@ -31,8 +31,12 @@ class ClienteApi:
         ruta: str,
         equipo: str | None = None,
         cuerpo: dict[str, Any] | None = None,
+        *,
+        request_id: str | None = None,
     ) -> Respuesta:
         cabeceras = {"X-Equipo-Consumidor": equipo} if equipo else {}
+        if request_id is not None:
+            cabeceras["X-Request-Id"] = request_id
         inicio = time.monotonic()
         r = self._http.request(metodo, ruta, json=cuerpo, headers=cabeceras)
         ms = (time.monotonic() - inicio) * 1000
@@ -70,11 +74,9 @@ class Telemetria(EquipoFalso):
         return self.pedir("GET", f"/activos/{activo_id}")
 
     def consultar_lote(self, ids: list[str]) -> Respuesta:
-        # Hoy es un stub de demo (X-Inventario-Demo: true): solo acepta el cuerpo de ejemplo.
         return self.pedir("POST", "/activos/consulta", {"ids": ids})
 
     def actualizar_estados(self, cambios: list[dict[str, Any]]) -> Respuesta:
-        # Hoy es un stub de demo (X-Inventario-Demo: true): solo acepta el cuerpo de ejemplo.
         return self.pedir("POST", "/activos/actualizaciones-estado", {"cambios": cambios})
 
 

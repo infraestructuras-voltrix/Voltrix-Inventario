@@ -61,20 +61,24 @@ func ejecutar() error {
 	salud := services.NuevaSalud(infrastructure.Salud{DB: db})
 	catalogo := services.NuevoCatalogo(infrastructure.Catalogo{DB: db})
 	lotes := services.NuevoLotes(infrastructure.Lotes{DB: db}, cfg.Workers)
+	altas := services.NuevasAltas(infrastructure.Altas{DB: db})
 
 	// Capa de presentación
 	contrato, err := os.ReadFile(rutaContrato)
 	if err != nil {
 		return fmt.Errorf("leer el contrato: %w", err)
 	}
+	// La trazabilidad de las peticiones se mantiene con cualquier LOG_NIVEL.
+	logHTTP := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	manejador, err := api.Nuevo(api.Dependencias{
 		Salud:           salud,
 		Catalogo:        catalogo,
 		Lotes:           lotes,
+		Altas:           altas,
 		Contrato:        contrato,
 		Version:         version,
 		MaxConcurrentes: cfg.AdmisionMaxConcurrentes,
-		Log:             slog.Default(),
+		Log:             logHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("armar las rutas: %w", err)

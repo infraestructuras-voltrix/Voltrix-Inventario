@@ -198,26 +198,3 @@ func TestCatalogoSinBaseDatos(t *testing.T) {
 		}
 	}
 }
-
-func TestPostDeDemostracion(t *testing.T) {
-	servidor := nuevoServidor(t, nil, nil)
-	w := pedir(servidor, "POST", "/activos/consulta", `{"ids":["PL-001-PS-07","PL-002-TB-01","PL-999-PS-01"]}`)
-	var lote struct {
-		Encontrados  []struct{ ID string }
-		Desconocidos []string
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &lote); err != nil {
-		t.Fatal(err)
-	}
-	if w.Code != http.StatusOK || w.Header().Get("X-Inventario-Demo") != "true" ||
-		len(lote.Encontrados) != 2 || lote.Encontrados[0].ID != "PL-001-PS-07" ||
-		len(lote.Desconocidos) != 1 || lote.Desconocidos[0] != "PL-999-PS-01" {
-		t.Fatalf("consulta de ejemplo: HTTP %d %s", w.Code, w.Body)
-	}
-
-	w = pedir(servidor, "POST", "/activos", `{"id":"otro"}`)
-	if cuerpo := decodificar[cuerpoError](t, w); w.Code != http.StatusBadRequest || cuerpo.Codigo != "SOLICITUD_INVALIDA" ||
-		w.Header().Get("X-Inventario-Demo") != "true" {
-		t.Fatalf("cuerpo distinto al ejemplo: HTTP %d %+v", w.Code, cuerpo)
-	}
-}

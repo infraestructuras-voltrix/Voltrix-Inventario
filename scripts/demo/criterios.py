@@ -2,6 +2,11 @@
 
     python -m scripts.demo.criterios --hu 01               # HU-INV-01: consultar plantas
     python -m scripts.demo.criterios --hu 02               # HU-INV-02: consultar activos
+    python -m scripts.demo.criterios --hu 05               # HU-INV-05: actualizar estados
+    python -m scripts.demo.criterios --hu 07               # HU-INV-07: sobrecarga y fallas
+    python -m scripts.demo.criterios --hu 08 --url http://inventario-voltrix.duckdns.org:7060 \
+        --ssh ubuntu@inventario-voltrix.duckdns.org --ssh-llave llave.pem --floci
+                                                           # HU-INV-08: EC2 y Floci
     python -m scripts.demo.criterios --hu 01 --solo 3,4    # solo algunos criterios
     python -m scripts.demo.criterios --hu 02 --url http://<ip-ec2>:8080 --sin-parar-bd
 
@@ -11,16 +16,26 @@ Códigos de salida: 0 todo ✓, 1 alguna comprobación ✗, 2 no se pudo ejecuta
 """
 
 import argparse
+import dataclasses
+import json
+import os
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from subprocess import TimeoutExpired
 from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
+from scripts.demo import estados, fiabilidad, infra
 from scripts.demo.configuracion import Configuracion, configuracion_de, crear_parser
 from scripts.demo.entorno import DockerLocal, Entorno
 from scripts.demo.equipos_falsos import (
@@ -56,6 +71,9 @@ class Contexto:
     mantenimiento: Mantenimiento
     parar_bd: bool = True
     dormir: Callable[[float], None] = time.sleep
+    ssh: infra.Ec2Ssh | None = None  # HU-INV-08: --ssh
+    kubectl: infra.Kubectl | None = None  # HU-INV-08: --floci
+    borrar_pod: bool = True  # HU-INV-08: --sin-borrar-pod
 
     def toca(self, criterio: int) -> bool:
         return not self.solo or criterio in self.solo
@@ -443,13 +461,564 @@ def hu_02(c: Contexto) -> None:
         s.pausa()
 
 
+def hu_05(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-05 · Reportar cambios de estado en lote")
+    if not c.entorno.disponible:
+        s.comprobar("HU-INV-05", f"Se requiere PostgreSQL local: {c.entorno.motivo}", False)
+        return
+
+    try:
+        with estados.activos_de_prueba(c.entorno, [
+            "operativo", "operativo", "operativo", "operativo", "fuera_de_servicio",
+        ]) as (planta, ids):
+            _verificar_hu_05(c, planta, ids)
+    except (KeyError, RuntimeError) as error:
+        s.comprobar("HU-INV-05", f"Evidencia en PostgreSQL: {error}", False)
+
+
+def _verificar_hu_05(c: Contexto, planta: str, ids: list[str]) -> None:
+    s = c.salida
+    inicial, posterior = estados.INICIAL, estados.POSTERIOR
+    actualizar, igual, viejo, conflicto, invalido, desconocido = ids
+    cambios = [
+        estados.cambio(viejo, "fuera_de_servicio", estados.ANTERIOR),
+        estados.cambio(desconocido, "en_mantenimiento", posterior),
+        estados.cambio(actualizar, "fuera_de_servicio", posterior),
+        estados.cambio(invalido, "operativo", posterior),
+        estados.cambio(igual, "operativo", "2026-11-29T09:00:00-05:00"),
+        estados.cambio(conflicto, "en_mantenimiento", inicial, origen="mantenimiento"),
+    ]
+    esperados = [
+        "anterior", "desconocido", "actualizado", "transicion_invalida", "sin_cambios", "conflicto",
+    ]
+    antes = estados.evidencia_bd(c.entorno, s, planta, "Antes del lote")
+    if c.toca(1):
+        s.criterio(1, "Un lote válido responde 200 con resultados en el mismo orden, resumen, duración y workers.")
+    r = c.telemetria.actualizar_estados(cambios)
+    s.respuesta(r, 200, "Un lote mixto ejercita los seis resultados posibles.")
+    despues = estados.evidencia_bd(c.entorno, s, planta, "Después del lote")
+    por_id = {item.get("id"): item for item in estados.resultados(r)}
+
+    def coincide(id_: str, resultado: str, estado: str, fecha: str) -> bool:
+        item = por_id.get(id_, {})
+        return (
+            r.estado == 200 and item.get("resultado") == resultado
+            and estados.estado_coincide(item, estado, fecha)
+            and despues[id_][:2] == (estado, fecha)
+        )
+
+    def verificar(numero: int, texto: str, correcto: bool) -> None:
+        if c.toca(numero):
+            if numero != 1:
+                s.criterio(numero, texto)
+            s.comprobar(f"HU-05 · Criterio {numero}", texto, correcto)
+            s.pausa()
+
+    verificar(1, "200, orden, conteos, duracionMs y workers", estados.lote_coincide(r, cambios, esperados))
+    verificar(2, "La transición permitida queda vigente con la marca nueva", (
+        coincide(actualizar, "actualizado", "fuera_de_servicio", posterior)
+        and antes[actualizar][2] != despues[actualizar][2]
+    ))
+    verificar(3, "El mismo instante y estado da sin_cambios sin escritura", (
+        coincide(igual, "sin_cambios", "operativo", inicial) and antes[igual] == despues[igual]
+    ))
+    verificar(4, "Una marca anterior devuelve el estado y la marca vigentes", (
+        coincide(viejo, "anterior", "operativo", inicial) and antes[viejo] == despues[viejo]
+    ))
+    verificar(5, "El mismo instante con otro estado da conflicto", (
+        coincide(conflicto, "conflicto", "operativo", inicial) and antes[conflicto] == despues[conflicto]
+    ))
+    verificar(6, "Fuera de servicio a operativo da transicion_invalida", (
+        coincide(invalido, "transicion_invalida", "fuera_de_servicio", inicial)
+        and antes[invalido] == despues[invalido]
+    ))
+    verificar(7, "El desconocido omite estado y marca y el lote sigue", (
+        por_id.get(desconocido) == {"id": desconocido, "resultado": "desconocido"}
+        and len(por_id) == len(cambios) and por_id.get(actualizar, {}).get("resultado") == "actualizado"
+        and desconocido not in despues
+    ))
+
+    if c.toca(8):
+        s.criterio(8, "El reenvío es idempotente y un evento atrasado no pisa el estado vigente.")
+        reenvio = c.telemetria.actualizar_estados(cambios)
+        s.respuesta(reenvio, 200, "Se reenvían las marcas originales.")
+        repetidos = ["sin_cambios" if resultado == "actualizado" else resultado for resultado in esperados]
+        final = estados.evidencia_bd(c.entorno, s, planta, "Después del reenvío")
+        s.comprobar("HU-05 · Criterio 8", "Reenvío idempotente sin escrituras", (
+            estados.lote_coincide(reenvio, cambios, repetidos) and final == despues
+        ))
+        atrasado = [estados.cambio(actualizar, "en_mantenimiento", inicial)]
+        tardio = c.telemetria.actualizar_estados(atrasado)
+        s.respuesta(tardio, 200, "Llega un evento anterior para el activo que cambió.")
+        final = estados.evidencia_bd(c.entorno, s, planta, "Después del evento atrasado")
+        items = estados.resultados(tardio)
+        s.comprobar("HU-05 · Criterio 8", "El evento válido más reciente sigue vigente", (
+            estados.lote_coincide(tardio, atrasado, ["anterior"])
+            and estados.estado_coincide(items[0], "fuera_de_servicio", posterior)
+            and final == despues
+        ))
+        s.pausa()
+
+    if c.toca(9):
+        s.criterio(9, "Un lote inválido responde 400 con su código y no escribe nada.")
+        valido = estados.cambio(actualizar, "en_mantenimiento", "2026-11-29T14:02:00Z")
+        otro = estados.cambio(igual, "en_mantenimiento", posterior)
+        casos = [
+            ("vacío", [], "LOTE_FUERA_DE_RANGO"),
+            ("101 cambios", [valido] + [
+                {**otro, "id": f"{planta}-X-{i}"} for i in range(100)
+            ], "LOTE_FUERA_DE_RANGO"),
+            ("id repetido", [valido, valido], "IDS_REPETIDOS"),
+            ("fecha sin zona", [valido, {**otro, "actualizadoEn": posterior[:-1]}], "SOLICITUD_INVALIDA"),
+            ("estado inválido", [valido, {**otro, "estado": "roto"}], "SOLICITUD_INVALIDA"),
+            ("origen inválido", [valido, {**otro, "origen": "sensor"}], "SOLICITUD_INVALIDA"),
+            ("campo extra", [valido, {**otro, "extra": True}], "SOLICITUD_INVALIDA"),
+        ]
+        correcto = True
+        for nombre, elementos, codigo in casos:
+            r = c.telemetria.actualizar_estados(elementos)
+            http_ok = s.respuesta(r, 400, nombre)
+            guardado = estados.evidencia_bd(c.entorno, s, planta, f"Después de rechazar {nombre}")
+            correcto &= http_ok and estados.cuerpo(r).get("codigo") == codigo and guardado == despues
+        s.comprobar("HU-05 · Criterio 9", "Todos los lotes inválidos se rechazan sin escrituras", correcto)
+        s.pausa()
+
+
+def hu_07(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-07 · Respuestas predecibles ante sobrecarga y fallas")
+    if c.toca(1):
+        s.criterio(1, "PostgreSQL responde y /health describe el estado de la API.")
+        r = c.api.enviar("GET", "/health")
+        s.respuesta(r, 200, "Consulta con PostgreSQL disponible.")
+        s.comprobar("HU-07 · Criterio 1", "disponible, ok, versión y tiempo activo", fiabilidad.salud_valida(r, True))
+        s.pausa()
+
+    if c.toca(2) or c.toca(7):
+        _caida_y_recuperacion_hu_07(c)
+
+    if c.toca(3):
+        s.criterio(3, "Una ráfaga concurrente llena la admisión y /health sigue disponible.")
+        if c.entorno.disponible:
+            fiabilidad.verificar_rafaga(c.api, s)
+        else:
+            s.omitir("HU-07 · Criterio 3", "ráfaga de admisión", c.entorno.motivo)
+        s.pausa()
+
+    if c.toca(4):
+        s.criterio(4, "Los errores siguen el esquema Error en JSON.")
+        for ruta, status, codigo in (
+            ("/activos?limit=0", 400, "SOLICITUD_INVALIDA"),
+            ("/no-existe-hu07", 404, "NO_ENCONTRADO"),
+        ):
+            r = c.api.enviar("GET", ruta, "equipo-4")
+            s.respuesta(r, status, f"GET {ruta}")
+            s.comprobar("HU-07 · Criterio 4", f"HTTP {status} {codigo}", fiabilidad.error_valido(r, status, codigo))
+        s.nota("Las pruebas del manejador verifican los sobres 409, 422 y 500.")
+        s.pausa()
+
+    if c.toca(5):
+        s.criterio(5, "Se devuelve el UUID del consumidor o uno generado por Inventario.")
+        id_ = str(uuid4())
+        for enviado in (id_, "", "id-invalido"):
+            r = c.api.enviar("GET", "/health", request_id=enviado or None)
+            recibido = r.cabeceras.get("x-request-id", "")
+            esperado = recibido == enviado if enviado == id_ else fiabilidad.identificador_valido(recibido)
+            s.evidencia("X-Request-Id", [f"enviado: {enviado or '(ausente)'} | recibido: {recibido}"])
+            s.comprobar("HU-07 · Criterio 5", "HTTP 200 con el identificador esperado", r.estado == 200 and esperado)
+        s.pausa()
+
+    if c.toca(6):
+        _logs_hu_07(c)
+
+
+def _caida_y_recuperacion_hu_07(c: Contexto) -> None:
+    s = c.salida
+    if not c.parar_bd or not c.entorno.disponible:
+        motivo = "se pidió --sin-parar-bd" if not c.parar_bd else c.entorno.motivo
+        for numero in (2, 7):
+            if c.toca(numero):
+                s.omitir(f"HU-07 · Criterio {numero}", "detener e iniciar PostgreSQL", motivo)
+        return
+
+    try:
+        identidad = c.entorno.identidad_api() if c.toca(7) else ""
+        s.comando(c.entorno.texto("stop", "db"), "Detener PostgreSQL")
+        try:
+            detenida = c.entorno.parar_bd()
+            if not detenida:
+                s.comprobar("HU-07", "se pudo detener PostgreSQL", False)
+            elif c.toca(2):
+                s.criterio(2, "Con PostgreSQL detenido, /health y las operaciones responden 503.")
+                r = c.api.enviar("GET", "/health")
+                s.respuesta(r, 503, "GET /health con PostgreSQL detenido.")
+                s.comprobar("HU-07 · Criterio 2", "503 no_disponible/error", fiabilidad.salud_valida(r, False))
+                for metodo, ruta, cuerpo in (
+                    ("GET", "/activos?limit=1", None),
+                    ("POST", estados.RUTA, {"cambios": [
+                        estados.cambio(f"HU07-{uuid4().hex}", "en_mantenimiento", estados.POSTERIOR),
+                    ]}),
+                ):
+                    r = c.api.enviar(metodo, ruta, "equipo-2", cuerpo)
+                    s.respuesta(r, 503, f"{metodo} {ruta} con PostgreSQL detenido.")
+                    s.comprobar("HU-07 · Criterio 2", "503 NO_DISPONIBLE con esquema Error", (
+                        fiabilidad.error_valido(r, 503, "NO_DISPONIBLE")
+                    ))
+        finally:
+            s.comando(c.entorno.texto("start", "db"), "Restaurar PostgreSQL")
+            iniciada = c.entorno.iniciar_bd()
+            s.comprobar("HU-07", "PostgreSQL inició", iniciada)
+
+        if c.toca(7) and detenida:
+            s.criterio(7, "PostgreSQL vuelve y la API se recupera sin reiniciarse.")
+            recuperada = iniciada and _esperar_salud(c)
+            s.comprobar("HU-07 · Criterio 7", "/health volvió a 200", recuperada)
+            final = c.entorno.identidad_api()
+            s.evidencia("Contenedor y hora de arranque de la API", [f"Antes: {identidad}", f"Después: {final}"])
+            s.comprobar("HU-07 · Criterio 7", "La API conserva su contenedor y hora de arranque", identidad == final)
+    except (OSError, RuntimeError, TimeoutExpired) as error:
+        s.comprobar("HU-07", f"No se pudo completar la prueba con Docker: {error}", False)
+    s.pausa()
+
+
+def _logs_hu_07(c: Contexto) -> None:
+    s = c.salida
+    escena = "HU-07 · Criterio 6"
+    s.criterio(6, "Cada petición tiene un registro JSON con su equipo e identificador.")
+    if not c.entorno.disponible:
+        s.omitir(escena, "leer los logs de la API", c.entorno.motivo)
+        return
+    esperados = {}
+    for cabecera, equipo in (("equipo-4", "equipo-4"), ("equipo-9", "desconocido"), (None, "desconocido")):
+        id_ = str(uuid4())
+        r = c.api.enviar("GET", "/health", cabecera, request_id=id_)
+        s.comprobar(escena, f"X-Equipo-Consumidor {cabecera or '(ausente)'} → HTTP 200", (
+            r.estado == 200 and r.cabeceras.get("x-request-id") == id_
+        ))
+        esperados[id_] = equipo
+    s.comando(c.entorno.texto("logs", "--no-color", "--tail", "2000", "api"), "Registros de la API")
+    try:
+        registros = fiabilidad.registros_peticion(c.entorno.registros(), set(esperados))
+    except (OSError, TimeoutExpired) as error:
+        s.comprobar(escena, f"No se pudieron leer los logs de la API: {error}", False)
+        return
+    s.evidencia("Registros de los equipos de esta corrida", [json.dumps(r, ensure_ascii=False) for r in registros])
+    s.comprobar(escena, "Una línea JSON por requestId, con los campos y equipos esperados", (
+        len(registros) == len(esperados) and {r["requestId"] for r in registros} == esperados.keys()
+        and all(
+            r.get("ruta") == "/health" and r.get("metodo") == "GET" and r.get("estado") == 200
+            and type(r.get("duracionMs")) in (int, float) and r["duracionMs"] >= 0
+            and r.get("equipo") == esperados[r["requestId"]]
+            for r in registros
+        )
+    ))
+    s.pausa()
+
+
+# ---------------------------------------------------------------------------------------------
+# HU-INV-08 · Inventario desplegado en EC2 y en Floci
+# ---------------------------------------------------------------------------------------------
+MIB = 1024 * 1024
+LIMITE_MEMORIA_MIB = {"api": 128, "db": 256}  # mem_limit de docker-compose.yaml
+ACTIVO_SEMILLA = "PL-001-PS-07"
+# Ida y vuelta válida desde cualquier estado (domain.PuedeTransicionar): así la prueba entre
+# réplicas deja el activo como estaba y no altera los conteos de las demás demos.
+IDA = {"operativo": "en_mantenimiento", "en_mantenimiento": "operativo", "fuera_de_servicio": "en_mantenimiento"}  # fmt: skip
+
+
+def _marca_utc(desfase_s: int = 0) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + desfase_s))
+
+
+def _misma_marca(a: Any, b: str) -> bool:
+    try:
+        return datetime.fromisoformat(str(a)) == datetime.fromisoformat(b)
+    except ValueError:
+        return False
+
+
+def _ssh(c: Contexto, e: str, que: str, comando: str) -> str | None:
+    """Corre un comando de solo lectura en la EC2; None (y omitido o ✗) si no se puede."""
+    if c.ssh is None:
+        c.salida.omitir(e, que, "sin --ssh usuario@host no se entra a la EC2")
+        return None
+    c.salida.comando(c.ssh.texto(comando), "Por SSH en la EC2")
+    try:
+        r = c.ssh.correr(comando)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        c.salida.comprobar(e, f"{que}: ssh no respondió ({error})", False)
+        return None
+    if r.returncode != 0:
+        detalle = (r.stderr.strip().splitlines() or ["sin detalle"])[-1][:160]
+        c.salida.comprobar(e, f"{que}: el comando falló ({detalle})", False)
+        return None
+    return r.stdout
+
+
+def _floci(c: Contexto, e: str, que: str) -> infra.Kubectl | None:
+    if c.kubectl is None:
+        c.salida.omitir(e, que, "sin --floci (antes: source infra/floci/entorno.sh)")
+        return None
+    motivo = c.kubectl.disponible()
+    if motivo:
+        c.salida.omitir(e, que, motivo)
+        return None
+    return c.kubectl
+
+
+def hu_08(c: Contexto) -> None:
+    s = c.salida
+    s.titulo("HU-INV-08 · Inventario desplegado en EC2 y en Floci")
+    s.nota("Como equipo consumidor requiero acceder a Inventario en EC2 y en Floci para integrar mi")
+    s.nota("servicio contra la versión real, en una URL publicada que no cambie sin aviso.")
+    url = urlsplit(c.config.url)
+    host, puerto = url.hostname or "", url.port or (443 if url.scheme == "https" else 80)
+    local = host in ("localhost", "127.0.0.1", "::1")
+    # equipo-1: nuestras propias pruebas no se confunden con el consumo de otros equipos (T-INV-11).
+    yo = EquipoFalso("Inventario", "equipo-1", c.api, s)
+    s.nota(f"Todas las peticiones van con X-Equipo-Consumidor: {yo.codigo}.")
+    if local:
+        s.nota("La URL es local: los criterios de la EC2 (1 a 4) no prueban el despliegue real.")
+
+    if c.toca(1):
+        e = "HU-08 · Criterio 1"
+        s.criterio(1, "Dado Inventario en EC2 (1 GiB), cuando un cliente fuera de AWS consulta "
+                   "/health, entonces recibe 200 disponible/ok, y GET /activos/PL-001-PS-07 devuelve "
+                   "el activo semilla.")  # fmt: skip
+        s.nota(f"Cliente: esta máquina → {c.config.url}")
+        r, ok = c.http(yo, "GET", "/health", 200, "Salud del servicio y de su base de datos.")
+        cuerpo = _cuerpo(r)
+        s.comprobar(e, f"/health → estado {cuerpo.get('estado')}, baseDatos {cuerpo.get('baseDatos')}, versión {str(cuerpo.get('version', ''))[:7]}", ok and cuerpo.get("estado") == "disponible" and cuerpo.get("baseDatos") == "ok")  # fmt: skip
+        r, ok = c.http(yo, "GET", f"/activos/{ACTIVO_SEMILLA}", 200, "El activo semilla del catálogo.")  # fmt: skip
+        s.comprobar(e, f"GET /activos/{ACTIVO_SEMILLA} → id {_cuerpo(r).get('id')}, plantaId {_cuerpo(r).get('plantaId')}", ok and _cuerpo(r).get("id") == ACTIVO_SEMILLA and _cuerpo(r).get("plantaId") == "PL-001")  # fmt: skip
+        s.pausa()
+
+    if c.toca(2):
+        e = "HU-08 · Criterio 2"
+        s.criterio(2, "Dado el despliegue en EC2, cuando se revisa la instancia, entonces solo se "
+                   "publica el puerto de la API (más el 22 del CD, solo con llave), PostgreSQL no es "
+                   "accesible desde fuera, la swap está activa y los límites son API ≤ 128 MiB y "
+                   "PostgreSQL ≤ 256 MiB.")  # fmt: skip
+        if local:
+            s.omitir(e, "puertos vistos desde fuera", "la URL es local, no la EC2")
+        else:
+            s.comando(f"python -c \"import socket; socket.create_connection(('{host}', 5432), 3)\"", "Desde esta máquina (debe fallar)")  # fmt: skip
+            s.comprobar(e, f"{host}:{puerto} (API) acepta conexiones", infra.puerto_abierto(host, puerto))  # fmt: skip
+            s.comprobar(e, f"{host}:5432 (PostgreSQL) NO acepta conexiones desde fuera", not infra.puerto_abierto(host, 5432))  # fmt: skip
+            s.nota(f"El 22 {'está abierto' if infra.puerto_abierto(host, 22) else 'está cerrado'}: "
+                   "es el SSH del CD y solo entra con la llave (ver infra/README.md, sección 3).")  # fmt: skip
+        if c.ssh is not None:
+            memoria = _ssh(c, e, "swap y memoria", c.ssh.cmd_memoria)
+            if memoria is not None:
+                swap, _, libre = memoria.partition("---")
+                s.evidencia("swapon --show · free -m", [*swap.strip().splitlines(), *libre.strip().splitlines()])  # fmt: skip
+                s.comprobar(e, "la swap está activa", bool(swap.strip()))
+            salida = _ssh(c, e, "límites de memoria de los contenedores", c.ssh.cmd_contenedores)
+            if salida is not None:
+                contenedores, uso = infra.leer_contenedores(salida)
+                s.evidencia("docker inspect (límite y reinicio) · docker stats --no-stream (uso)", [
+                    f"{x.nombre}: límite {x.memoria_bytes // MIB} MiB, restart {x.reinicio}, uso {uso.get(x.nombre, '?')}"
+                    for x in contenedores
+                ])  # fmt: skip
+                por_servicio = {infra.servicio_de(x.nombre): x for x in contenedores}
+                for servicio, limite in LIMITE_MEMORIA_MIB.items():
+                    x = por_servicio.get(servicio)
+                    mib = x.memoria_bytes // MIB if x else 0
+                    s.comprobar(e, f"{servicio}: límite {mib} MiB (≤ {limite} MiB) y restart {x.reinicio if x else '?'}", x is not None and 0 < mib <= limite and x.reinicio == "unless-stopped")  # fmt: skip
+            puertos = _ssh(c, e, "puertos que escucha el host", c.ssh.cmd_puertos)
+            if puertos is not None:
+                locales = [campos[3] for campos in map(str.split, puertos.splitlines()) if len(campos) > 3]
+                s.evidencia("ss -tlnH (dirección local de cada puerto en escucha)", locales)
+                s.comprobar(e, "el host no escucha en el 5432 (PostgreSQL solo en la red del compose)", not any(d.endswith(":5432") for d in locales))  # fmt: skip
+        else:
+            s.omitir(e, "swap, límites de memoria y puertos del host", "sin --ssh usuario@host no se entra a la EC2")  # fmt: skip
+        s.pausa()
+
+    if c.toca(3):
+        e = "HU-08 · Criterio 3"
+        s.criterio(3, "Dado que se reinicia la instancia o los contenedores, cuando vuelven, entonces "
+                   "el catálogo se conserva (volumen con nombre) y la semilla no se vuelve a cargar.")  # fmt: skip
+        r, ok = c.http(yo, "GET", "/activos?limit=1", 200, "El catálogo sigue completo.")
+        s.comprobar(e, f"total de activos {_cuerpo(r).get('total')} (se esperaba {TOTAL_ACTIVOS}: la semilla no se duplicó)", ok and _cuerpo(r).get("total") == TOTAL_ACTIVOS)  # fmt: skip
+        if c.ssh is not None:
+            volumen = _ssh(c, e, "volumen de PostgreSQL", c.ssh.cmd_volumen())
+            contenedores_txt = _ssh(c, e, "inicio de los contenedores", c.ssh.cmd_contenedores) if volumen is not None else None  # fmt: skip
+            if volumen is not None and contenedores_txt is not None:
+                nombre, _, creado_txt = volumen.strip().partition("|")
+                creado = infra.fecha_docker(creado_txt)
+                api = next((x for x in infra.leer_contenedores(contenedores_txt)[0] if infra.servicio_de(x.nombre) == "api"), None)  # fmt: skip
+                s.evidencia("Volumen y último arranque de la API", [
+                    f"{nombre} creado {creado_txt.strip()}",
+                    f"api iniciado {api.iniciado.isoformat() if api and api.iniciado else '?'}",
+                ])  # fmt: skip
+                s.comprobar(e, "el volumen es anterior al último arranque de la API: los datos sobrevivieron al redespliegue", bool(creado and api and api.iniciado and creado < api.iniciado))  # fmt: skip
+        else:
+            s.omitir(e, "volumen con nombre anterior al último despliegue", "sin --ssh usuario@host no se entra a la EC2")  # fmt: skip
+        s.pausa()
+
+    if c.toca(4):
+        e = "HU-08 · Criterio 4"
+        s.criterio(4, "Dado que la URL de EC2 cambia, cuando se despliega, entonces la fila de "
+                   "Inventario en el Directorio se actualiza el mismo día (URL base, contrato, "
+                   "health, fecha).")  # fmt: skip
+        # Sin c.http: el contrato completo no cabe en pantalla; se muestra solo su versión.
+        c.curl("GET", "/openapi.yaml", yo.codigo)
+        r = c.api.enviar("GET", "/openapi.yaml", yo.codigo)
+        contrato = _cuerpo(r)
+        s.comprobar(e, f"GET /openapi.yaml → {r.estado}, OpenAPI {contrato.get('openapi')}, «{(contrato.get('info') or {}).get('title')}» v{(contrato.get('info') or {}).get('version')}", r.estado == 200 and bool(contrato.get("openapi")))  # fmt: skip
+        s.evidencia("Fila esperada en el Directorio", [
+            f"URL base: {c.config.url}", f"Contrato: {c.config.url}/openapi.yaml",
+            f"Health:   {c.config.url}/health", f"Fecha:    {time.strftime('%d/%m/%Y')}",
+        ])  # fmt: skip
+        s.omitir(e, "la fila del Directorio coincide con estas URL", "hoja externa: se revisa a mano")
+        s.pausa()
+
+    if c.toca(5):
+        e = "HU-08 · Criterio 5"
+        s.criterio(5, "Dado el clúster EKS emulado en Floci, cuando se aplican los manifiestos, "
+                   "entonces hay 2/2 réplicas Ready detrás de un Service, la configuración llega por "
+                   "ConfigMap y las credenciales por Secret.")  # fmt: skip
+        k = _floci(c, e, "2 réplicas Ready, Service, ConfigMap y Secret")
+        if k is not None:
+            try:
+                s.comando(k.texto("get", "deploy,pods,svc,endpointslices,configmap,secret"), "Comando")
+                deploy = k.json("get", "deployment", "inventario")
+                pods, endpoints = k.pods_listos(), k.endpoints_listos()
+                replicas, listas = deploy["spec"].get("replicas"), deploy.get("status", {}).get("readyReplicas", 0)  # fmt: skip
+                s.evidencia("Pods de la API Ready", pods)
+                s.comprobar(e, f"Deployment inventario: {listas}/{replicas} réplicas Ready (se esperaban 2/2)", replicas == listas == 2)  # fmt: skip
+                s.comprobar(e, f"Service inventario con {endpoints} endpoints listos (se esperaban 2)", endpoints == 2)  # fmt: skip
+                api = next(x for x in deploy["spec"]["template"]["spec"]["containers"] if x["name"] == "api")
+                env_from = api.get("envFrom", [])
+                s.evidencia("envFrom del contenedor api", [json.dumps(x) for x in env_from])
+                s.comprobar(e, "la configuración llega por el ConfigMap inventario-config", any((x.get("configMapRef") or {}).get("name") == "inventario-config" for x in env_from))  # fmt: skip
+                s.comprobar(e, "la contraseña llega por el Secret inventario-db", any((x.get("secretRef") or {}).get("name") == "inventario-db" for x in env_from))  # fmt: skip
+                existen = k.correr("get", "configmap/inventario-config", "secret/inventario-db", "-o", "name")
+                s.comprobar(e, "el ConfigMap y el Secret existen en el namespace", existen.returncode == 0 and len(existen.stdout.split()) == 2)  # fmt: skip
+            except (RuntimeError, KeyError, StopIteration, ValueError) as error:
+                s.comprobar(e, f"consultar el clúster: {error}", False)
+        s.pausa()
+
+    if c.toca(6):
+        e = "HU-08 · Criterio 6"
+        s.criterio(6, "Dado Floci, cuando se escribe un activo por una réplica y se lee por la otra, "
+                   "entonces el dato es el mismo, y al borrar un pod el Service sigue respondiendo y "
+                   "el pod se recrea.")  # fmt: skip
+        k = _floci(c, e, "escritura entre réplicas y borrado de un pod")
+        if k is not None:
+            try:
+                _entre_replicas(c, e, k)
+                if c.borrar_pod:
+                    _borrar_pod(c, e, k)
+                else:
+                    s.omitir(e, "borrar un pod con el Service respondiendo", "se pidió --sin-borrar-pod")
+            except (RuntimeError, KeyError, ValueError, httpx.HTTPError) as error:
+                s.comprobar(e, f"prueba en Floci: {error}", False)
+        s.pausa()
+
+    if c.toca(7):
+        e = "HU-08 · Criterio 7"
+        s.criterio(7, "Dado un tercero con los prerrequisitos documentados, cuando sigue el README de "
+                   "infra/, entonces recrea EC2 y Floci solo desde IaC, sin pasos manuales y sin "
+                   "secretos en el repositorio.")  # fmt: skip
+        raiz = Path.cwd()
+        guia = raiz / "infra" / "README.md"
+        s.comprobar(e, "existe infra/README.md", guia.is_file())
+        texto = guia.read_text(encoding="utf-8") if guia.is_file() else ""
+        s.comprobar(e, "el README trae la recreación en limpio: Floci con recrear.sh y EC2 con desplegar.sh --sin-cd",
+                    "Recreación en limpio" in texto and "recrear.sh" in texto and "--sin-cd" in texto)  # fmt: skip
+        scripts = ["infra/floci/recrear.sh", "infra/ec2/desplegar.sh"]
+        faltan = [a for a in scripts if not os.access(raiz / a, os.X_OK)]
+        s.comprobar(e, "scripts de recreación ejecutables: " + ", ".join(scripts) + (f" (faltan: {', '.join(faltan)})" if faltan else ""), not faltan)  # fmt: skip
+        s.comando("git ls-files | grep -E '(^|/)\\.env$|credenciales$|kubeconfig$|\\.tfstate|\\.pem$'", "Secretos versionados (debe salir vacío)")  # fmt: skip
+        secretos = infra.archivos_secretos_en_git(raiz)
+        if secretos is None:
+            s.omitir(e, "ningún secreto versionado", "no se pudo consultar git desde esta carpeta")
+        else:
+            s.comprobar(e, "ningún secreto versionado" + (f" (encontrados: {', '.join(secretos)})" if secretos else ""), not secretos)  # fmt: skip
+        s.omitir(e, "otra persona siguió el README de punta a punta", "se comprueba a mano")
+        s.pausa()
+
+
+def _entre_replicas(c: Contexto, e: str, k: infra.Kubectl) -> None:
+    """Escribe por la réplica A y lee por la B; luego al revés, dejando el activo como estaba."""
+    s = c.salida
+    pods = k.pods_listos()
+    if len(pods) < 2:
+        s.comprobar(e, f"hay 2 réplicas Ready para la prueba (hay {len(pods)})", False)
+        return
+    a, b = pods[:2]
+    s.nota(f"Cada réplica por su propio port-forward (a un pod, no al Service): A = {a}, B = {b}.")
+    s.comando(f"{k.texto('port-forward', f'pod/{a}', ':8080')}\n{k.texto('port-forward', f'pod/{b}', ':8080')}", "Comandos")  # fmt: skip
+    cabeceras = {"X-Equipo-Consumidor": "equipo-1"}
+    ruta = f"/activos/{ACTIVO_SEMILLA}"
+    with k.port_forward(a) as url_a, k.port_forward(b) as url_b, \
+            httpx.Client(base_url=url_a, timeout=10, headers=cabeceras) as pa, \
+            httpx.Client(base_url=url_b, timeout=10, headers=cabeceras) as pb:  # fmt: skip
+        inicial = pb.get(ruta).json()
+        e0 = inicial.get("estado")
+        if e0 not in IDA:
+            s.comprobar(e, f"leer {ACTIVO_SEMILLA} por B (estado {e0!r})", False)
+            return
+        pasos = [("A", pa, "B", pb, IDA[e0], _marca_utc()), ("B", pb, "A", pa, e0, _marca_utc(1))]
+        s.evidencia(f"Antes, leído por B ({b})", [f"{ACTIVO_SEMILLA}: {e0} desde {inicial.get('actualizadoEn')}"])  # fmt: skip
+        for escribe, cliente_w, lee, cliente_r, estado, marca in pasos:
+            cuerpo = {"cambios": [estados.cambio(ACTIVO_SEMILLA, estado, marca)]}
+            s.solicitud(f"réplica {escribe}", "POST", estados.RUTA, cuerpo)
+            w = cliente_w.post(estados.RUTA, json=cuerpo)
+            if w.headers.get("x-inventario-demo"):
+                s.comprobar(e, "la imagen de Floci trae la escritura real (HU-INV-05); hoy responde un ejemplo del contrato: redesplegar con la imagen de main", False)  # fmt: skip
+                return
+            resultado = (w.json().get("resultados") or [{}])[0] if w.status_code == 200 else {}
+            s.comprobar(e, f"POST por {escribe} → {w.status_code} {resultado.get('resultado')} ({estado}, {marca})", w.status_code == 200 and resultado.get("resultado") == "actualizado")  # fmt: skip
+            leido = cliente_r.get(ruta).json()
+            s.evidencia(f"Leído por {lee}", [f"{ACTIVO_SEMILLA}: {leido.get('estado')} desde {leido.get('actualizadoEn')}"])  # fmt: skip
+            s.comprobar(e, f"la réplica {lee} ve lo que escribió {escribe}: {leido.get('estado')}", leido.get("estado") == estado and _misma_marca(leido.get("actualizadoEn"), marca))  # fmt: skip
+    s.nota(f"{ACTIVO_SEMILLA} vuelve a {e0}: las dos réplicas comparten el mismo PostgreSQL.")
+
+
+def _borrar_pod(c: Contexto, e: str, k: infra.Kubectl, peticiones: int = 60) -> None:
+    """Peticiones continuas por el Service mientras se borra un pod; luego espera al reemplazo."""
+    s = c.salida
+    antes = k.pods_listos()
+    if not antes:
+        s.comprobar(e, "hay un pod de la API para borrar", False)
+        return
+    victima = antes[0]
+    s.evidencia("Pods antes", antes)
+    s.nota(f"{peticiones} peticiones por el Service (kubectl proxy) mientras se borra {victima}.")
+    s.comando(f"kubectl proxy --port=0\n{k.texto('delete', 'pod', victima, '--wait=false')}", "Comandos")
+    codigos: list[int] = []
+    with k.proxy() as url, httpx.Client(base_url=url, timeout=10, headers={"X-Equipo-Consumidor": "equipo-1"}) as cliente:  # fmt: skip
+        for i in range(peticiones):
+            if i == peticiones // 4:
+                borrado = k.correr("delete", "pod", victima, "--wait=false")
+                if borrado.returncode != 0:
+                    raise RuntimeError(f"no se pudo borrar {victima}: {borrado.stderr.strip()[:160]}")
+            try:
+                codigos.append(cliente.get(f"/activos/{ACTIVO_SEMILLA}").status_code)
+            except httpx.TransportError:
+                codigos.append(0)
+            c.dormir(0.1)
+    conteo = {codigo: codigos.count(codigo) for codigo in sorted(set(codigos))}
+    s.evidencia("Códigos HTTP durante el borrado", [", ".join(f"{n} × {cod or 'sin respuesta'}" for cod, n in conteo.items())])  # fmt: skip
+    s.comprobar(e, f"el Service siguió respondiendo: {codigos.count(200)}/{peticiones} con 200", codigos.count(200) == peticiones)  # fmt: skip
+    despues = k.esperar_replicas(2, sin=victima)
+    s.evidencia("Pods después", despues)
+    s.comprobar(e, f"el pod se recreó: 2 réplicas Ready y {victima} ya no está", len(despues) == 2 and victima not in despues)  # fmt: skip
+
+
 # ---------------------------------------------------------------------------------------------
 # Registro de historias: para agregar una, escriba hu_NN(c) y súmela aquí.
 HISTORIAS: dict[str, Callable[[Contexto], None]] = {
     "01": hu_01,
     "02": hu_02,
+    "05": hu_05,
+    "07": hu_07,
+    "08": hu_08,
 }
-PENDIENTES = ("03", "04", "05", "06", "07", "08")
+PENDIENTES = ("03", "04", "06")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -459,8 +1028,14 @@ def _parser() -> argparse.ArgumentParser:
         parents=[crear_parser(add_help=False)],
     )
     p.add_argument("--hu", required=True, help=f"Historia: {', '.join(HISTORIAS)} o todas")
+    p.add_argument("--json", action="store_true", help="Mostrar el cuerpo completo de cada respuesta")
     p.add_argument("--solo", default="", help="Solo estos criterios, separados por comas (ej. 3,4)")
     p.add_argument("--sin-parar-bd", action="store_true", help="No detener PostgreSQL (criterio del 503)")  # fmt: skip
+    hu08 = p.add_argument_group("HU-INV-08 (EC2 y Floci)")
+    hu08.add_argument("--ssh", metavar="USUARIO@HOST", help="Entrar a la EC2 por SSH (swap, memoria, puertos, volumen); solo lectura")  # fmt: skip
+    hu08.add_argument("--ssh-llave", metavar="RUTA", help="Llave privada para --ssh")
+    hu08.add_argument("--floci", action="store_true", help="Comprobar Floci con el kubectl de esta terminal (antes: source infra/floci/entorno.sh)")  # fmt: skip
+    hu08.add_argument("--sin-borrar-pod", action="store_true", help="No borrar un pod de la API en Floci (criterio 6)")  # fmt: skip
     return p
 
 
@@ -478,6 +1053,7 @@ def main(
         pausar=not config.rapido and sys.stdin.isatty(),
         escribir=escribir,
         leer=leer,
+        json_completo=args.json,
     )
     hu = args.hu.strip().lower()
     if hu.isdigit():
@@ -492,6 +1068,34 @@ def main(
         salida.linea(f"✗ --solo espera números separados por comas (recibió {args.solo!r}).")
         return SIN_EJECUTAR
     solo = {int(x) for x in args.solo.split(",") if x.strip().isdigit()}
+    if args.floci:
+        # Sin `source infra/floci/entorno.sh` (por ejemplo en fish), kubectl no sabe llegar a Floci.
+        agregadas = infra.entorno_floci(Path.cwd(), os.environ)  # type: ignore[arg-type]
+        if agregadas:
+            salida.nota("Entorno de Floci cargado por la demo (como infra/floci/entorno.sh): "
+                        + ", ".join(agregadas))  # fmt: skip
+    with ExitStack() as pila:
+        # --floci sin --url ni DEMO_URL: la API es la de Floci, por kubectl proxy hacia el Service
+        # (como infra/floci/abrir-api.sh), abierto solo mientras dura la demo.
+        if args.floci and http is None and not (args.url or os.environ.get("DEMO_URL")):
+            try:
+                config = dataclasses.replace(config, url=pila.enter_context(infra.Kubectl().proxy()))
+            except (OSError, RuntimeError) as error:
+                salida.linea(f"✗ No se pudo abrir kubectl proxy hacia Floci: {error}")
+                salida.linea("  ¿Floci arriba y `source infra/floci/entorno.sh` en esta terminal?")
+                return SIN_EJECUTAR
+        return _ejecutar(args, config, salida, hu, solo, http, entorno)
+
+
+def _ejecutar(
+    args: argparse.Namespace,
+    config: Configuracion,
+    salida: Salida,
+    hu: str,
+    solo: set[int],
+    http: httpx.Client | None,
+    entorno: Entorno | None,
+) -> int:
     cliente = http or httpx.Client(base_url=config.url, timeout=20)
     api = ClienteApi(cliente)
     contexto = Contexto(
@@ -499,6 +1103,8 @@ def main(
         entorno or DockerLocal(Path.cwd(), config.compose_proyecto, config.compose_archivos, config.url),
         solo, Telemetria(api, salida), Reportes(api, salida), Pronostico(api, salida),
         Mantenimiento(api, salida), parar_bd=not args.sin_parar_bd,
+        ssh=infra.Ec2Ssh(args.ssh, args.ssh_llave) if args.ssh else None,
+        kubectl=infra.Kubectl() if args.floci else None, borrar_pod=not args.sin_borrar_pod,
     )  # fmt: skip
     seleccion = list(HISTORIAS) if hu == "todas" else [hu]
     try:

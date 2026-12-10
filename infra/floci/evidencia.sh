@@ -2,7 +2,10 @@
 # Imprime en Markdown la evidencia del clúster para la entrega:
 #   infra/floci/evidencia.sh > infra/floci/EVIDENCIA.md
 # Si la API está desplegada (infra/floci/desplegar-app.sh), agrega sus pods, el Service con sus
-# endpoints, el PVC de PostgreSQL, una consulta por port-forward y el reparto entre réplicas.
+# endpoints, el ConfigMap y el Secret (sin valores) que llegan por envFrom, el PVC de PostgreSQL,
+# una consulta por port-forward y el reparto entre réplicas. La escritura por una réplica y la
+# lectura por la otra, y el borrado de un pod, están en la demo de la HU-INV-08:
+#   python -m scripts.demo.criterios --hu 08 --floci --solo 5,6
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +43,24 @@ servicio_y_endpoints() {
   kubectl get endpointslices -n "$NAMESPACE" -l kubernetes.io/service-name=inventario -o wide
 }
 
+# Configuración por ConfigMap y credenciales por Secret. Del Secret solo se muestran las claves
+# y su tamaño (kubectl describe), nunca los valores.
+configuracion_y_secreto() {
+  kubectl get configmap,secret -n "$NAMESPACE"
+  echo
+  echo "\$ kubectl get deployment inventario -o jsonpath='{.spec.template.spec.containers[?(@.name==\"api\")].envFrom}'"
+  kubectl get deployment inventario -n "$NAMESPACE" \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].envFrom}'
+  echo
+  echo
+  echo "\$ kubectl get configmap inventario-config -o jsonpath='{.data}'"
+  kubectl get configmap inventario-config -n "$NAMESPACE" -o jsonpath='{.data}'
+  echo
+  echo
+  echo "\$ kubectl describe secret inventario-db   (solo claves y tamaños)"
+  kubectl describe secret inventario-db -n "$NAMESPACE" | sed -n '/^Data/,$p'
+}
+
 # Consulta la API por un port-forward al Service; kubectl elige un puerto local libre.
 consultar_api() {
   local registro pf puerto=""
@@ -67,24 +88,31 @@ consultar_api() {
 }
 
 # 20 peticiones desde un pod temporal dentro del clúster (un port-forward se pega a un solo
-# pod) y cuántas registró cada réplica en su log JSON.
+# pod) y cuántas registró cada réplica en su log JSON. Cada petición lleva un X-Request-Id en
+# formato UUID con un prefijo propio de esta corrida: la API conserva un X-Request-Id válido,
+# así que el prefijo permite contar en los logs solo estas peticiones. X-Equipo-Consumidor es
+# equipo-1 (nosotros), porque la API solo acepta equipo-1 a equipo-7.
 reparto_entre_replicas() {
-  local equipo="evidencia-$(date +%s)"
+  local corrida
+  corrida="$(printf '%08x' "$(date +%s)")-0000-4000-8000"
   echo "\$ kubectl run (curlimages/curl) → 20 × GET http://inventario.$NAMESPACE.svc:8080/activos?limit=1"
   kubectl run "reparto-$(date +%s)" -n "$NAMESPACE" --rm -i -q --restart=Never \
     --image=curlimages/curl:8.11.1 --command -- sh -c \
-    "for i in \$(seq 1 20); do curl -s -o /dev/null -w '%{http_code} ' -H 'X-Equipo-Consumidor: $equipo' 'http://inventario.$NAMESPACE.svc:8080/activos?limit=1'; done; echo" || true
+    "for i in \$(seq 1 20); do curl -s -o /dev/null -w '%{http_code} ' -H 'X-Equipo-Consumidor: equipo-1' -H \"X-Request-Id: $corrida-\$(printf '%012x' \$i)\" 'http://inventario.$NAMESPACE.svc:8080/activos?limit=1'; done; echo" || true
   echo
-  echo "\$ kubectl logs -l $SELECTOR_API --prefix | grep '\"msg\":\"petición\"' | grep $equipo  (peticiones por réplica)"
+  echo "\$ kubectl logs -l $SELECTOR_API --prefix | grep '\"msg\":\"petición\"' | grep $corrida  (peticiones por réplica)"
   sleep 1
   { kubectl logs -n "$NAMESPACE" -l "$SELECTOR_API" -c api --prefix --tail=-1 |
-    grep '"msg":"petición"' | grep "$equipo" || true; } |
+    grep '"msg":"petición"' | grep "\"requestId\":\"$corrida-" || true; } |
     awk '{print $1}' | sort | uniq -c
 }
 
 seccion "Inventario: pods (2 réplicas de la API y PostgreSQL)" kubectl get pods -n "$NAMESPACE" -o wide
 seccion "Inventario: Deployment y StatefulSet" kubectl get deployments,statefulsets -n "$NAMESPACE" -o wide
 seccion "Inventario: Services y endpoints de la API" servicio_y_endpoints
+seccion "Inventario: imagen desplegada" kubectl get deployment inventario -n "$NAMESPACE" \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}{"\n"}'
+seccion "Inventario: ConfigMap y Secret (envFrom)" configuracion_y_secreto
 seccion "Inventario: PVC de PostgreSQL (local-path)" kubectl get pvc -n "$NAMESPACE" -o wide
 seccion "Inventario: consulta por port-forward" consultar_api
 seccion "Inventario: reparto de peticiones entre las réplicas" reparto_entre_replicas

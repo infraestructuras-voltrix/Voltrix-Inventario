@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,13 +78,13 @@ func TestEfectivos(t *testing.T) {
 func TestEquivalencia(t *testing.T) {
 	lote := loteMixto(60)
 	base := nuevoAplicarFalso(60, 0)
-	esperado, err := Procesar(context.Background(), lote, 1, base.aplicar)
+	esperado, _, err := Procesar(context.Background(), lote, 1, base.aplicar)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, workers := range []int{2, 4, 8, 16} {
 		falso := nuevoAplicarFalso(60, 2*time.Millisecond)
-		obtenido, err := Procesar(context.Background(), lote, workers, falso.aplicar)
+		obtenido, _, err := Procesar(context.Background(), lote, workers, falso.aplicar)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +115,7 @@ func TestCambiosDelMismoActivoEnOrden(t *testing.T) {
 	}
 	for _, workers := range []int{1, 4} {
 		falso := nuevoAplicarFalso(3, time.Millisecond)
-		resultados, err := Procesar(context.Background(), lote, workers, falso.aplicar)
+		resultados, _, err := Procesar(context.Background(), lote, workers, falso.aplicar)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,8 +138,60 @@ func TestErrorDetieneElLote(t *testing.T) {
 		return domain.ResultadoCambio{ID: c.ID, Resultado: domain.ResultadoSinCambios}, nil
 	}
 	for _, workers := range []int{1, 4} {
-		if _, err := Procesar(context.Background(), loteMixto(10), workers, falla); !errors.Is(err, errBase) {
+		if _, _, err := Procesar(context.Background(), loteMixto(10), workers, falla); !errors.Is(err, errBase) {
 			t.Errorf("%d workers: err = %v, quiero %v", workers, err, errBase)
 		}
 	}
+}
+
+func TestReintentaErrorTransitorio(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		var intentos atomic.Int32
+		unaFalla := func(_ context.Context, c domain.Cambio) (domain.ResultadoCambio, error) {
+			if c.ID == "PL-001-PS-03" && intentos.Add(1) == 1 {
+				return domain.ResultadoCambio{}, domain.NoDisponible(errors.New("conexión rota"))
+			}
+			return domain.ResultadoCambio{ID: c.ID, Resultado: domain.ResultadoSinCambios}, nil
+		}
+		resultados, _, err := Procesar(context.Background(), loteMixto(10), workers, unaFalla)
+		if err != nil || len(resultados) != 11 || intentos.Load() != 2 {
+			t.Errorf("%d workers: err = %v, intentos = %d", workers, err, intentos.Load())
+		}
+
+		var siempre atomic.Int32
+		persiste := func(context.Context, domain.Cambio) (domain.ResultadoCambio, error) {
+			siempre.Add(1)
+			return domain.ResultadoCambio{}, domain.NoDisponible(errors.New("conexión rota"))
+		}
+		if _, _, err := Procesar(context.Background(), loteMixto(1)[:1], workers, persiste); !errors.Is(err, domain.ErrNoDisponible) || siempre.Load() != 2 {
+			t.Errorf("%d workers: err = %v, intentos = %d, quiero ErrNoDisponible tras 2", workers, err, siempre.Load())
+		}
+	}
+}
+
+func TestSinFugaDeGoroutines(t *testing.T) {
+	antes := runtime.NumGoroutine()
+	errBase := errors.New("falla")
+	falla := func(_ context.Context, c domain.Cambio) (domain.ResultadoCambio, error) {
+		if c.ID == "PL-001-PS-03" {
+			return domain.ResultadoCambio{}, errBase
+		}
+		time.Sleep(time.Millisecond)
+		return domain.ResultadoCambio{ID: c.ID}, nil
+	}
+	cancelado, cancelar := context.WithCancel(context.Background())
+	cancelar()
+	if _, _, err := Procesar(context.Background(), loteMixto(200), 8, falla); !errors.Is(err, errBase) {
+		t.Fatalf("err = %v, quiero %v", err, errBase)
+	}
+	if _, _, err := Procesar(cancelado, loteMixto(200), 8, falla); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, quiero %v", err, context.Canceled)
+	}
+	for range 50 {
+		if runtime.NumGoroutine() <= antes {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("goroutines: %d antes, %d después", antes, runtime.NumGoroutine())
 }

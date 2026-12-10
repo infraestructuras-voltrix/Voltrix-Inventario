@@ -90,7 +90,7 @@ spec:
               drop: ["ALL"]
       containers:
         - name: api
-          image: ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:efbdf24f08a5e7e6cd6abe357af04f2ae80ea423
+          image: ghcr.io/infraestructuras-voltrix/voltrix-inventario-api:47cf254d4005f69a5c7991b95164374d6d218c92
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:

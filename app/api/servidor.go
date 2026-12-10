@@ -17,10 +17,11 @@ type Dependencias struct {
 	Salud    *services.Salud
 	Catalogo *services.Catalogo
 	// Lotes atiende POST /activos/consulta (HU-INV-04) y POST /activos/actualizaciones-estado
-	// (HU-INV-05). Cada historia registra su ruta en registrarRutas y la quita de ejemplos.go.
+	// (HU-INV-05).
 	Lotes *services.Lotes
-	// Contrato es el contenido de docs/openapi.yaml, publicado en GET /openapi.yaml y fuente
-	// de las respuestas de demostración de los POST.
+	// Altas atiende POST /plantas y POST /activos (HU-INV-03).
+	Altas *services.Altas
+	// Contrato es el contenido de docs/openapi.yaml, publicado en GET /openapi.yaml.
 	Contrato []byte
 	// Version que reporta /health.
 	Version string
@@ -35,16 +36,13 @@ type Dependencias struct {
 // respondan aun con el servicio saturado.
 var rutasSinAdmision = map[string]bool{"/health": true, "/openapi.yaml": true}
 
-// Nuevo arma el enrutador con sus middlewares. Falla si el contrato no trae los ejemplos de
-// los POST de demostración.
+// Nuevo arma el enrutador con sus middlewares.
 func Nuevo(d Dependencias) (http.Handler, error) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
 	mux := http.NewServeMux()
-	if err := registrarRutas(mux, d); err != nil {
-		return nil, err
-	}
+	registrarRutas(mux, d)
 
 	// Cada middleware envuelve al anterior; la petición los recorre en orden inverso:
 	// request id → log → recuperación de panic → control de admisión → ruta.
@@ -56,28 +54,30 @@ func Nuevo(d Dependencias) (http.Handler, error) {
 	return h, nil
 }
 
-func registrarRutas(mux *http.ServeMux, d Dependencias) error {
+func registrarRutas(mux *http.ServeMux, d Dependencias) {
 	// Plataforma
 	mux.Handle("GET /health", manejarSalud(d.Salud, d.Version))
 	mux.Handle("GET /openapi.yaml", manejarContrato(d.Contrato))
 
-	// Catálogo con los datos de ejemplo del primer avance
-	mux.Handle("GET /plantas", manejarListarPlantas(d.Catalogo))
-	mux.Handle("GET /plantas/{plantaId}", manejarConsultarPlanta(d.Catalogo))
-	mux.Handle("GET /activos", manejarListarActivos(d.Catalogo))
-	mux.Handle("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
-
-	// POST del contrato con respuestas de demostración (ejemplos.go). Cada historia de usuario
-	// registra aquí su operación real.
-	if err := registrarEjemplos(mux, d.Contrato); err != nil {
-		return err
+	registrarNegocio := func(patron string, h http.Handler) {
+		mux.Handle(patron, requerirBaseDatos(h, d.Salud))
 	}
+
+	// Catálogo con los datos de ejemplo del primer avance
+	registrarNegocio("GET /plantas", manejarListarPlantas(d.Catalogo))
+	registrarNegocio("GET /plantas/{plantaId}", manejarConsultarPlanta(d.Catalogo))
+	registrarNegocio("GET /activos", manejarListarActivos(d.Catalogo))
+	registrarNegocio("GET /activos/{id}", manejarConsultarActivo(d.Catalogo))
+
+	registrarNegocio("POST /activos/consulta", manejarConsultarLote(d.Lotes))
+	registrarNegocio("POST /activos/actualizaciones-estado", manejarActualizarEstados(d.Lotes))
+	registrarNegocio("POST /plantas", manejarCrearPlanta(d.Altas))
+	registrarNegocio("POST /activos", manejarCrearActivo(d.Altas))
 
 	// Cualquier otra ruta responde 404 con el formato de error del contrato.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		ResponderError(w, r, errRutaDesconocida)
 	})
-	return nil
 }
 
 func manejarContrato(contrato []byte) http.Handler {

@@ -17,6 +17,12 @@ Parameters:
     Type: String
     Default: 0.0.0.0/0
     Description: CIDR IPv4 autorizado para SSH (el pipeline de CD entra desde runners de GitHub con IP variable; el acceso exige la llave)
+  ApiPuerto:
+    Type: Number
+    Default: 7060
+    MinValue: 1024
+    MaxValue: 65535
+    Description: Puerto público de la API en el host (el de la URL del Directorio); el contenedor escucha en el 8080
   InstanceType:
     Type: String
     Default: t3.micro
@@ -25,6 +31,16 @@ Parameters:
   UbuntuImage:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+  IpElasticaExistente:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(eipalloc-[0-9a-f]+)?$'
+    Description: >-
+      Vacío (lo normal): la pila crea su propia IP elástica. Con el AllocationId de una IP elástica
+      que ya existe, la asocia a la instancia en vez de crear otra, para conservar la IP publicada
+      (migración de la EC2 hecha a mano, infra/README.md). La pila no la borra al eliminarse.
+Conditions:
+  CrearIp: !Equals [!Ref IpElasticaExistente, '']
 Resources:
   # Llave SSH del pipeline. AWS guarda la llave privada en Parameter Store
   # (/ec2/keypair/<KeyPairId>); desplegar.sh la lee y la carga en el secreto EC2_LLAVE_SSH.
@@ -38,10 +54,12 @@ Resources:
     Properties:
       GroupDescription: Acceso HTTP a Inventario y SSH del pipeline de CD
       VpcId: !Ref VpcId
+      # Solo la API y el SSH del CD. PostgreSQL (5432) no se publica: vive en la red interna
+      # del compose.
       SecurityGroupIngress:
         - IpProtocol: tcp
-          FromPort: 8080
-          ToPort: 8080
+          FromPort: !Ref ApiPuerto
+          ToPort: !Ref ApiPuerto
           CidrIp: !Ref ApiClientCidr
         - IpProtocol: tcp
           FromPort: 22
@@ -57,6 +75,7 @@ Resources:
       GroupSet: [!Ref ApiSecurityGroup]
   IpPublica:
     Type: AWS::EC2::EIP
+    Condition: CrearIp
     Properties:
       Domain: vpc
       Tags:
@@ -65,7 +84,7 @@ Resources:
   AsociacionIpPublica:
     Type: AWS::EC2::EIPAssociation
     Properties:
-      AllocationId: !GetAtt IpPublica.AllocationId
+      AllocationId: !If [CrearIp, !GetAtt IpPublica.AllocationId, !Ref IpElasticaExistente]
       NetworkInterfaceId: !Ref InterfazRed
   InventoryHost:
     Type: AWS::EC2::Instance
@@ -104,18 +123,20 @@ Resources:
           install -d -o ubuntu -g ubuntu -m 0750 "$dir"
           if [ ! -f "$dir/.env" ]; then
             umask 077
-            printf 'POSTGRES_PASSWORD=%s\nAPI_PUERTO_HOST=8080\n' "$(openssl rand -hex 32)" > "$dir/.env"
+            printf 'POSTGRES_PASSWORD=%s\nAPI_PUERTO_HOST=${ApiPuerto}\n' "$(openssl rand -hex 32)" > "$dir/.env"
             chown ubuntu:ubuntu "$dir/.env"
           fi
           free -m
           swapon --show
           echo "Instancia lista para el pipeline de CD"
 Outputs:
-  PublicIp:
-    Description: IP elástica de la instancia (secreto EC2_HOST)
-    Value: !Ref IpPublica
-  ApiUrl:
-    Value: !Sub 'http://${IpPublica}:8080'
+  # La IP pública y la URL las lee desplegar.sh de la instancia (describe-instances): con
+  # IpElasticaExistente la pila no conoce la dirección, solo su AllocationId.
+  IpElastica:
+    Description: AllocationId de la IP elástica asociada a la instancia
+    Value: !If [CrearIp, !GetAtt IpPublica.AllocationId, !Ref IpElasticaExistente]
+  ApiPuerto:
+    Value: !Ref ApiPuerto
   LlaveId:
     Description: KeyPairId; la llave privada está en Parameter Store, /ec2/keypair/<LlaveId>
     Value: !GetAtt LlaveDespliegue.KeyPairId

@@ -43,6 +43,7 @@ func TestCargarRechazaValoresInvalidos(t *testing.T) {
 		{map[string]string{"PUERTO": "abc"}, "PUERTO"},
 		{map[string]string{"PUERTO": "70000"}, "PUERTO"},
 		{map[string]string{"WORKERS": "0"}, "WORKERS"},
+		{map[string]string{"INVENTARIO_MAX_CONCURRENCIA": "0"}, "INVENTARIO_MAX_CONCURRENCIA"},
 		{map[string]string{"LOG_NIVEL": "ruidoso"}, "LOG_NIVEL"},
 		{map[string]string{"WORKERS": "5", "DB_MAX_CONEXIONES": "4"}, "no puede superar"},
 	} {
@@ -50,5 +51,14 @@ func TestCargarRechazaValoresInvalidos(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), caso.mensaje) {
 			t.Errorf("%v: se esperaba un error con %q, se obtuvo %v", caso.variables, caso.mensaje, err)
 		}
+	}
+}
+
+func TestLimiteAdmisionNuevoTienePrecedencia(t *testing.T) {
+	c, err := CargarConfig(entorno(map[string]string{
+		"INVENTARIO_MAX_CONCURRENCIA": "2", "ADMISION_MAX_CONCURRENTES": "10",
+	}))
+	if err != nil || c.AdmisionMaxConcurrentes != 2 {
+		t.Fatalf("límite de admisión = %d, error = %v", c.AdmisionMaxConcurrentes, err)
 	}
 }

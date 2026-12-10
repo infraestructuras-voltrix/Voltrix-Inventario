@@ -1,5 +1,9 @@
+# shellcheck shell=bash
 # Variables comunes para trabajar contra Floci. Úsese con: source infra/floci/entorno.sh
-DIR_FLOCI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Funciona con bash y con zsh (el shell por defecto de macOS): en zsh, BASH_SOURCE no existe y la
+# ruta de este archivo sale de ${(%):-%x}.
+# shellcheck disable=SC2296
+DIR_FLOCI="$(cd "$(dirname "${BASH_SOURCE[0]:-${(%):-%x}}")" && pwd)"
 
 export AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-http://localhost:4566}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-east-1}"
@@ -9,8 +13,9 @@ export AWS_PAGER=""
 # con la que kubectl obtiene su token (Floci no acepta test/test para EKS).
 export AWS_SHARED_CREDENTIALS_FILE="$DIR_FLOCI/credenciales"
 export AWS_CONFIG_FILE=/dev/null
+# Solo legible por el usuario: crear.sh guarda aquí la clave IAM de despliegue.
 [[ -f "$AWS_SHARED_CREDENTIALS_FILE" ]] ||
-  printf '[default]\naws_access_key_id = test\naws_secret_access_key = test\n' >"$AWS_SHARED_CREDENTIALS_FILE"
+  (umask 077 && printf '[default]\naws_access_key_id = test\naws_secret_access_key = test\n' >"$AWS_SHARED_CREDENTIALS_FILE")
 
 export CLUSTER="${CLUSTER:-voltrix-inventario}"
 export CONTEXTO="${CONTEXTO:-floci-inventario}"
