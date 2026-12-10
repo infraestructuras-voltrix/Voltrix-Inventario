@@ -593,7 +593,17 @@ def hu_03(c: Contexto) -> None:
                     and resumen.get("totalActivos") == len(esperados)
                     and all(resumen.get("porTipo", {}).get(a["tipo"]) == 1 for a in esperados))
 
-    s.nota(f"Los recursos de demo usan el prefijo {prefijo}.")
+    # Sin borrarlos, --hu todas dejaría 3 activos de más y HU-08 vería un total distinto de 1270.
+    if c.entorno.disponible:
+        c.entorno.sql(f"""
+            BEGIN;
+            DELETE FROM activos WHERE planta_id LIKE '{prefijo}%';
+            DELETE FROM plantas WHERE id LIKE '{prefijo}%';
+            COMMIT;
+        """)
+        s.nota(f"Los recursos de demo ({prefijo}*) se borraron de la BD al terminar.")
+    else:
+        s.nota(f"Los recursos de demo usan el prefijo {prefijo}; sin acceso a la BD quedan en el catálogo.")
     s.pausa()
 
 
